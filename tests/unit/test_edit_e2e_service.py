@@ -130,7 +130,7 @@ class FakeStore:
 
 
 class FakeDispatcher:
-    """Test double for ``DurableCorrectionDispatcher.submit`` and ``cancel``."""
+    """Test double for ``DurableCorrectionDispatcher.submit``, ``stored_view`` and ``cancel``."""
 
     def __init__(self, store: FakeStore) -> None:
         self.store = store
@@ -153,6 +153,9 @@ class FakeDispatcher:
         job = _durable(job_id, _State.QUEUED)
         self.store.jobs[job_id] = job
         return SimpleNamespace(created=self.created, job=job)
+
+    def stored_view(self, job_id: str) -> Any:
+        return self.store.get_job(job_id)
 
     async def cancel(self, job_id: str, *, expected_etag: str, actor_id: str) -> Any:
         self.cancel_etags.append(expected_etag)

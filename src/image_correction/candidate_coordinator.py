@@ -218,10 +218,6 @@ class CandidateCoordinatorError(RuntimeError):
     """A candidate sequence could not continue without changing its meaning."""
 
 
-class CandidateAdmissionError(CandidateCoordinatorError):
-    """The bounded coordinator admission queue is full."""
-
-
 class CandidatePolicyMode(StrEnum):
     SINGLE = "single"
     ORDERED = "ordered"
@@ -479,7 +475,6 @@ class CandidateCoordinatorSettings:
     ordered_service_ids: tuple[str, ...]
     review_mode: CandidateReviewMode
     max_concurrent_jobs: int
-    max_queue_jobs: int
     support_timeout_seconds: float
     candidate_timeout_seconds: float
     shutdown_timeout_seconds: float
@@ -619,8 +614,6 @@ class CandidateCoordinatorSettings:
             raise ValueError("candidate route identity is invalid")
         if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
             raise ValueError("candidate concurrency must permit independent overlap")
-        if type(self.max_queue_jobs) is not int or self.max_queue_jobs < 0:
-            raise ValueError("candidate queue capacity is invalid")
         for label, value in (
             ("support_timeout_seconds", self.support_timeout_seconds),
             ("candidate_timeout_seconds", self.candidate_timeout_seconds),
@@ -731,9 +724,6 @@ class CandidateCoordinator:
         self._routes = tuple(route_by_id[item] for item in settings.ordered_service_ids)
         self._slots = asyncio.Semaphore(settings.max_concurrent_jobs)
         self._domain_gates: dict[str, _ResourceDomainGate] = {}
-        self._admission_lock = threading.Lock()
-        self._admitted = 0
-        self._max_admitted = settings.max_concurrent_jobs + settings.max_queue_jobs
         self._cancel_events: dict[str, threading.Event] = {}
         self._active_routes: dict[str, CandidateRoute] = {}
         self._count_reader = count_reader
@@ -766,10 +756,6 @@ class CandidateCoordinator:
     async def run_until_pause(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
         """Run safe-to-advance routes until review, terminal state, or ambiguity."""
 
-        with self._admission_lock:
-            if self._admitted >= self._max_admitted:
-                raise CandidateAdmissionError("candidate coordinator admission is full")
-            self._admitted += 1
         try:
             async with self._slots:
                 if not self._observe_source_marks:
@@ -785,8 +771,6 @@ class CandidateCoordinator:
                         await shadow.finish_observations()
                     return result
         finally:
-            with self._admission_lock:
-                self._admitted -= 1
             current = self._store.get_job(job_id)
             if (
                 current is None
@@ -4643,7 +4627,6 @@ def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSet
         ordered_service_ids=correction.candidate_policy.route_chain,
         review_mode=CandidateReviewMode(correction.review.mode),
         max_concurrent_jobs=service.max_concurrent_jobs,
-        max_queue_jobs=service.max_queue_jobs,
         support_timeout_seconds=service.support_timeout_seconds,
         candidate_timeout_seconds=service.candidate_timeout_seconds,
         shutdown_timeout_seconds=service.cleanup_timeout_seconds,
@@ -5692,7 +5675,6 @@ __all__ = [
     "RELATION_ATTESTATION_REQUIRED",
     "RELATION_ATTESTATION_UNEXPECTED",
     "RELATION_CANDIDATE_REVIEW_REQUIRED",
-    "CandidateAdmissionError",
     "CandidateCoordinator",
     "CandidateCoordinatorError",
     "CandidateCoordinatorSettings",

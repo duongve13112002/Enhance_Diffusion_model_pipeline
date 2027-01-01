@@ -437,6 +437,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "correction_api.py",
     "correction_gate.py",
     "correction_jobs.py",
+    "job_queue.py",
     "correction_jobs_api.py",
     "correction_licence.py",
     "correction_runtime.py",

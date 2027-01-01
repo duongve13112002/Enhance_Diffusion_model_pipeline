@@ -95,6 +95,23 @@ generation_pipeline:
 stored descriptions. `prefer_item_alone` prioritizes explicitly approved item-only
 pictures from the pool and otherwise uses `picture_and_description`.
 
+Full generation and correction profiles require a `queue` block under
+`generation_pipeline.admission` and `correction.service`, respectively. Set
+`disk_budget_bytes` and `min_free_bytes` to positive byte counts, choose
+`fairness: tenant_fifo`, and set `max_wait_seconds` to a positive duration or
+explicit `null` for unlimited wait. Set `input_read_retry_seconds` to a positive
+duration after the first failed read. See the [queue note](../docs/note/T59-queue-core.md)
+for expiry and recovery behavior. The committed profiles declare a 4 GiB
+spool budget and a 2 GiB free-space reserve per queue.
+
+Set `scan_interval_seconds` to a positive duration: the service looks for expired
+jobs and unread inputs that often, while a new or freed place starts the next job
+at once. Set `max_concurrent_uploads` to at least 2: that many request bodies are
+in memory at a time and later uploads wait for a turn. The committed 5 seconds and
+4 uploads are provisional. `max_concurrent_jobs` limits running jobs. Remove
+`max_queue_jobs` from both blocks: waiting jobs have no count limit (decision 1205)
+and a profile that still has the key is refused by name.
+
 Complete count profiles must specify `count_verification.generation`. Use `null` to leave generation counts unscoped; a generation COUNT row then never attests by the qualified route, also under `count_verification.use: attest`. The following example measures the named reader with required planner language fields and generation enforcement `qualified_route`. Substitute the registered set digest. For `use: attest` supply both the new report path under `runs/` and the digest returned by the [generation runner](../docs/note/GENCOUNT-1226.md).
 
 For the OpenAI generation verifier, select `count_verification.generation.route: openai` with the OpenAI backend bound to `generation_verifier`. Its separate report and reviewed manifest are described in [OpenAI generation qualification](../docs/note/GENCOUNT-1226.md#openai-generation-route-t55b2-r-256-r-261-r-267). The [vision overlay](overlays/openai-vlm-vision.example.yaml) illustrates the opt-in selection.

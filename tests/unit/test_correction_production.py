@@ -944,7 +944,6 @@ def test_server_and_retention_helpers_forward_validated_configuration(monkeypatc
         port=8765,
         server_backlog=23,
         max_concurrent_jobs=2,
-        max_queue_jobs=3,
         keep_alive_timeout_seconds=7,
         graceful_shutdown_seconds=9.8,
         access_log_enabled=False,

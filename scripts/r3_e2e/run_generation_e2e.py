@@ -855,7 +855,7 @@ def job_document(job: AnyJob) -> dict[str, Any]:
         "version": job.version,
         "created_at": _iso(job.created_at),
         "updated_at": _iso(job.updated_at),
-        "deadline_at": _iso(job.deadline_at),
+        "deadline_at": None if job.deadline_at is None else _iso(job.deadline_at),
         "terminal_at": None if job.terminal_at is None else _iso(job.terminal_at),
         "cancel_requested": job.cancel_requested,
         "request_sha256": job.request_sha256,

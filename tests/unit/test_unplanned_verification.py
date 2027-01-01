@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sqlite3
@@ -70,6 +71,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import PlannerServiceDecision, RequirementPlanningResult
 from image_correction.user_mask import USER_MASK_ROLE
+from tests.config_factories import queue_settings
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.unit.test_generation_correction_adapter import ACTOR, GEN_JOB
 
@@ -260,7 +262,7 @@ async def _direct_edit(
             rig.runtime, submitted, source
         ),
         max_concurrent_jobs=1,
-        max_queue_jobs=1,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
     base = request(SOURCE)
@@ -311,6 +313,16 @@ async def _direct_edit(
     )
     try:
         await dispatcher.submit(envelope, SOURCE, "actor-1", mask, edit_entry=True)
+        async with asyncio.timeout(20):
+            # A waiting job is idle too, so its start comes first.
+            while True:
+                row = rig.store.get_job(MASK_JOB)
+                if row is not None and row.state not in {
+                    CorrectionJobState.SUBMITTED,
+                    CorrectionJobState.QUEUED,
+                }:
+                    break
+                await asyncio.sleep(0.01)
         assert await dispatcher.wait_job_idle(MASK_JOB)
         return rig.store.get_job(MASK_JOB)
     finally:
@@ -656,7 +668,7 @@ async def test_linked_edit_refuses_unowned_or_incoherent_parent(project_tmp, mon
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fault", ["deadline", "sqlite_first", "sqlite_late"])
+@pytest.mark.parametrize("fault", ["deadline", "no_deadline", "sqlite_first", "sqlite_late"])
 async def test_linked_edit_refuses_parent_deadline_and_driver_failures(
     project_tmp, monkeypatch, fault
 ):
@@ -682,7 +694,10 @@ async def test_linked_edit_refuses_parent_deadline_and_driver_failures(
             raise parent._sqlite.OperationalError("synthetic database is locked")
         snapshot = read(job_id)
         if fault == "deadline" and calls == 2:
-            now = original.deadline_at + timedelta(microseconds=1)
+            now = original.stored_deadline + timedelta(microseconds=1)
+        if fault == "no_deadline" and calls == 2:
+            assert snapshot is not None
+            return replace(snapshot, deadline_at=None)
         return snapshot
 
     monkeypatch.setattr(evidence_module, "datetime", Clock)
@@ -698,7 +713,9 @@ async def test_linked_edit_refuses_parent_deadline_and_driver_failures(
         assert result.state == CorrectionJobState.COMPLETED_UNVERIFIED
         (error,) = observed
         assert isinstance(error, UnplannedVerificationError)
-        expected = "parent_unowned" if fault == "deadline" else "evidence_unavailable"
+        expected = (
+            "parent_unowned" if fault in {"deadline", "no_deadline"} else "evidence_unavailable"
+        )
         assert str(error) == f"unplanned_verification_{expected}"
         assert calls == (1 if fault == "sqlite_first" else 2)
         assert read(GEN_JOB) == original and len(rig.editor.calls) == 1

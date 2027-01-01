@@ -46,6 +46,14 @@ from uuid import uuid4
 
 from image_correction.deliverable_label import SHA256_HEX, failed_generation_record
 from image_correction.image_generation import CANDIDATE_INDEX_DIGITS, MAX_CANDIDATES_PER_JOB
+from image_correction.job_queue import (
+    DurableJobQueue,
+    QueueClaim,
+    QueuePosition,
+    QueueStates,
+    initialize_queue,
+    require_legacy_submission_available,
+)
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.model_memory_pass import LABEL as MODEL_MEMORY_LABEL
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
@@ -67,10 +75,12 @@ from image_correction.wait_limits import (
 
 if TYPE_CHECKING:
     from image_correction.audit_receipt import GeneratedSourceDispatch
+    from image_correction.config import GenerationAdmissionSettings
     from image_correction.generation_references import GenerationReferenceBundle
 
 # Protocol-bound: schema version of the store file; a different version is refused.
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
+_PRE_QUEUE_SCHEMA_VERSION: Final = 1
 # Protocol-bound: record bytes reserved per candidate. Measured with labelled doubles at about
 # 550 B (``interruption_policy: fail``) and 650 B (``resume``) per seed; the reserve keeps room
 # for an escalation block, generator retry codes and failed seeds
@@ -280,11 +290,22 @@ class GenerationJob:
     config_sha256: str
     created_at: datetime
     updated_at: datetime
-    deadline_at: datetime
+    # None only for the view of a job that still waits in the queue: its working time, and so its
+    # deadline, starts at the claim. Every stored row has one.
+    deadline_at: datetime | None
     terminal_at: datetime | None
     cancel_requested: bool
     reason_code: str | None
     record: Mapping[str, Any]
+    # The job's place in the waiting queue as read with it. None for a job of an earlier build.
+    queue: QueuePosition | None = None
+
+    @property
+    def stored_deadline(self) -> datetime:
+        """The deadline of a stored row; the view of a waiting job has none to compare with."""
+        if self.deadline_at is None:
+            raise GenerationJobStoreError("job_not_started")
+        return self.deadline_at
 
     @property
     def terminal(self) -> bool:
@@ -634,6 +655,62 @@ class GenerationJobStore:
     def limits(self) -> GenerationStoreLimits:
         return self._limits
 
+    def waiting_queue(
+        self,
+        settings: GenerationAdmissionSettings,
+        *,
+        clock: Callable[[], datetime] | None = None,
+    ) -> DurableJobQueue:
+        return DurableJobQueue(
+            project_root=self._project_root,
+            database=self._database_path,
+            connection=self._connection,
+            write=self._write,
+            states=QueueStates(
+                GenerationJobState.ACCEPTED,
+                GenerationJobState.ACCEPTED,
+                GenerationJobState.CANCELLED,
+                GenerationJobState.TIMED_OUT,
+                GenerationJobState.FAILED,
+                frozenset(TERMINAL_STATES),
+            ),
+            settings=settings.queue,
+            clock=self._clock if clock is None else clock,
+            legacy_conflict=self._queue_legacy_conflict,
+            job_registered=self._queue_job_registered,
+            key_lifetime=self._idempotency_lifetime(),
+        )
+
+    def _idempotency_lifetime(self) -> timedelta:
+        return timedelta(seconds=bounded_offset(self._limits.idempotency_ttl_seconds))
+
+    @staticmethod
+    def _legacy_idempotency(connection: SqliteConnection, key_hash: str) -> Any:
+        # Queue receipts own queued keys, including jobs registered by an earlier version.
+        return connection.execute(
+            "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
+            "WHERE key_sha256=? AND job_id NOT IN (SELECT job_id FROM job_queue_entries)",
+            (key_hash,),
+        ).fetchone()
+
+    @staticmethod
+    def _queue_job_registered(connection: SqliteConnection, job_id: str) -> bool:
+        return (
+            connection.execute("SELECT 1 FROM generation_jobs WHERE job_id=?", (job_id,)).fetchone()
+            is not None
+        )
+
+    def _queue_legacy_conflict(
+        self, connection: SqliteConnection, job_id: str, actor: str, key: str, now: datetime
+    ) -> bool:
+        if _JOB_ID.fullmatch(job_id) is None:
+            raise ValueError("job_id is invalid")
+        if self._queue_job_registered(connection, job_id):
+            return True
+        key_hash = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
+        prior = self._legacy_idempotency(connection, key_hash)
+        return prior is not None and now - _parse(str(prior[2])) < self._idempotency_lifetime()
+
     # --- connections -----------------------------------------------------------------
 
     @contextmanager
@@ -688,7 +765,7 @@ class GenerationJobStore:
                         "SELECT schema_version FROM generation_store_meta"
                     )
                 ]
-                if versions != [SCHEMA_VERSION]:
+                if versions not in ([_PRE_QUEUE_SCHEMA_VERSION], [SCHEMA_VERSION]):
                     raise GenerationJobStoreError("store_schema_incompatible")
             # The state allowlist grew (``correcting``): a file created by an older build keeps
             # its old trigger under ``IF NOT EXISTS``, so the allowlist is always recreated.
@@ -710,6 +787,11 @@ class GenerationJobStore:
                 "(id, schema_version, store_instance_id) VALUES (1, ?, ?)",
                 (SCHEMA_VERSION, uuid4().hex),
             )
+            initialize_queue(connection)
+            connection.execute(
+                "UPDATE generation_store_meta SET schema_version=? WHERE schema_version=?",
+                (SCHEMA_VERSION, _PRE_QUEUE_SCHEMA_VERSION),
+            )
 
     # --- jobs ------------------------------------------------------------------------
 
@@ -723,6 +805,7 @@ class GenerationJobStore:
         deadline_at: datetime,
         now: datetime,
         job_id: str | None = None,
+        queue_claim: tuple[DurableJobQueue, QueueClaim] | None = None,
     ) -> tuple[GenerationJob, bool]:
         """Create a job, or return the prior job of the same actor, key and request.
 
@@ -735,25 +818,54 @@ class GenerationJobStore:
         key = _identifier(idempotency_key, "idempotency_key")
         request = _digest(request_sha256, "request_sha256")
         config = _digest(config_sha256, "config_sha256")
+        transaction = self._write()
+        accepted = now
+        if queue_claim is not None:
+            queue, claim = queue_claim
+            if (
+                queue.database_path != self.database_path
+                or claim.receipt.job_id != job_id
+                or claim.receipt.deadline_at != deadline_at
+                or claim.receipt.started_at is None
+            ):
+                raise GenerationJobConflictError("queue_claim_mismatch")
+            transaction = queue.register_inputs(
+                claim, actor_id=actor, idempotency_key=key, request_sha256=request
+            )
+            now = claim.receipt.started_at
+            accepted = claim.receipt.accepted_at
         identifier = new_job_id() if job_id is None else job_id
         if _JOB_ID.fullmatch(identifier) is None:
             raise ValueError("job_id is invalid")
         key_sha256 = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
-        with self._write() as connection:
-            prior = connection.execute(
-                "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
-                "WHERE key_sha256 = ?",
-                (key_sha256,),
-            ).fetchone()
-            if prior is not None:
-                age = now - _parse(str(prior[2]))
-                if age < timedelta(seconds=bounded_offset(self._limits.idempotency_ttl_seconds)):
+        with transaction as connection:
+            if queue_claim is None:
+                require_legacy_submission_available(
+                    connection,
+                    job_id=identifier,
+                    actor_id=actor,
+                    idempotency_key=key,
+                    now=now,
+                    key_lifetime=self._idempotency_lifetime(),
+                )
+                prior = self._legacy_idempotency(connection, key_sha256)
+                if prior is not None and now - _parse(str(prior[2])) < self._idempotency_lifetime():
                     if str(prior[0]) != request:
                         raise GenerationJobConflictError("idempotency_key_reused")
                     return self._load(connection, str(prior[1])), False
                 connection.execute(
                     "DELETE FROM generation_idempotency WHERE key_sha256 = ?", (key_sha256,)
                 )
+            elif self._queue_job_registered(connection, identifier):
+                existing = self._load(connection, identifier)
+                if (
+                    existing.actor_id != actor
+                    or existing.request_sha256 != request
+                    or existing.deadline_at != deadline_at
+                    or existing.config_sha256 != config
+                ):
+                    raise GenerationJobConflictError("queue_claim_mismatch")
+                return existing, False
             stamp = _stamp(now)
             connection.execute(
                 "INSERT INTO generation_jobs(job_id, actor_id, state, version, request_sha256, "
@@ -764,17 +876,18 @@ class GenerationJobStore:
                     actor,
                     request,
                     config,
-                    stamp,
+                    _stamp(accepted),
                     stamp,
                     _stamp(deadline_at),
                     self._initial_record,
                 ),
             )
-            connection.execute(
-                "INSERT INTO generation_idempotency(key_sha256, actor_id, request_sha256, "
-                "job_id, created_at) VALUES (?, ?, ?, ?, ?)",
-                (key_sha256, actor, request, identifier, stamp),
-            )
+            if queue_claim is None:
+                connection.execute(
+                    "INSERT INTO generation_idempotency(key_sha256, actor_id, request_sha256, "
+                    "job_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (key_sha256, actor, request, identifier, stamp),
+                )
             return self._load(connection, identifier), True
 
     def lookup_replay(
@@ -791,17 +904,18 @@ class GenerationJobStore:
         request = _digest(request_sha256, "request_sha256")
         key_sha256 = hashlib.sha256(f"{actor}\0{key}".encode()).hexdigest()
         with self._connection() as connection:
-            prior = connection.execute(
-                "SELECT request_sha256, job_id, created_at FROM generation_idempotency "
-                "WHERE key_sha256 = ?",
-                (key_sha256,),
-            ).fetchone()
-            if prior is None:
-                return None
-            if now - _parse(str(prior[2])) >= timedelta(
-                seconds=bounded_offset(self._limits.idempotency_ttl_seconds)
-            ):
-                return None
+            lifetime = self._idempotency_lifetime()
+            prior = self._legacy_idempotency(connection, key_sha256)
+            # An expired pre-queue row must not hide a live queued job that reused its key.
+            if prior is None or now - _parse(str(prior[2])) >= lifetime:
+                prior = connection.execute(
+                    "SELECT q.request_hash, q.job_id, q.accepted FROM job_queue_entries AS q "
+                    "JOIN generation_jobs AS j ON j.job_id=q.job_id "
+                    "WHERE q.actor=? AND q.key_hash=?",
+                    (actor, hashlib.sha256(key.encode()).hexdigest()),
+                ).fetchone()
+                if prior is None or now - datetime.fromisoformat(str(prior[2])) >= lifetime:
+                    return None
             if str(prior[0]) != request:
                 raise GenerationJobConflictError("idempotency_key_reused")
             return self._load(connection, str(prior[1]))
@@ -960,7 +1074,7 @@ class GenerationJobStore:
             return self._load(connection, job_id)
 
     def recover_interrupted(
-        self, *, now: datetime, config_sha256: str
+        self, *, now: datetime, config_sha256: str, not_begun: frozenset[str] = frozenset()
     ) -> tuple[tuple[str, GenerationJobState, str], ...]:
         """Apply ``interruption_policy`` to every job a previous process left running.
 
@@ -974,13 +1088,16 @@ class GenerationJobStore:
         ``awaiting_selection`` has no running work, so it is left open: the service restores
         its wait (see :meth:`waiting_selection_jobs`). Bounded pages; the backlog is never
         refused as a whole, and one unwritable record never stops the others.
+
+        ``not_begun`` names registered jobs whose inputs the queue still holds: no stage of
+        them ever ran, so nothing was interrupted and the service starts them from the queue.
         """
 
         _digest(config_sha256, "config_sha256")
         terminal = ",".join(f"'{state.value}'" for state in sorted(TERMINAL_STATES))
         waiting = f"'{GenerationJobState.AWAITING_SELECTION.value}'"
         recovered: list[tuple[str, GenerationJobState, str]] = []
-        skipped: set[str] = set()
+        skipped: set[str] = set(not_begun)
         while True:
             with self._connection() as connection:
                 rows = connection.execute(
@@ -1029,7 +1146,7 @@ class GenerationJobStore:
                             update["result"] = {**result, "passed": False}
                     elif job.cancel_requested:
                         state, reason = GenerationJobState.CANCELLED, CANCELLED_BY_CALLER
-                    elif job.deadline_at <= now:
+                    elif job.stored_deadline <= now:
                         state, reason = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
                         state, reason = GenerationJobState.FAILED, "config_changed"
@@ -1113,7 +1230,7 @@ class GenerationJobStore:
                     refusal: tuple[GenerationJobState, str] | None
                     if job.cancel_requested:
                         refusal = GenerationJobState.CANCELLED, CANCELLED_BY_CALLER
-                    elif job.deadline_at <= now:
+                    elif job.stored_deadline <= now:
                         refusal = GenerationJobState.TIMED_OUT, "deadline_exceeded"
                     elif job.config_sha256 != config_sha256:
                         refusal = GenerationJobState.FAILED, "config_changed"

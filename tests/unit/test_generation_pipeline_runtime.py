@@ -1218,7 +1218,8 @@ async def test_the_second_look_budget_is_per_job_across_accept_passes_and_droppe
     # Each pass carries the end of its own verification stage wall (it bounds the second look).
     wall = chosen.verification_stage_seconds
     assert first.wall_end is not None and again.wall_end is not None
-    assert 0 < first.wall_end - time.monotonic() <= wall
+    now = time.monotonic()
+    assert now < first.wall_end <= now + wall
     budget = first.budget_for(JOB)
     budget.calls = 1
     assert again.budget_for(JOB) is budget and again.budget_for(JOB).calls == 1

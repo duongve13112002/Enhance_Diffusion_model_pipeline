@@ -12,6 +12,7 @@ import dataclasses
 import json
 import typing
 from collections.abc import Iterator, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -43,6 +44,7 @@ from image_correction.deliverable_label import (
 )
 from image_correction.editor_process import EditorStepTelemetry, _StepClock
 from image_correction.evaluation_cases import load_evaluation_suite
+from image_correction.job_queue import QueuePosition, QueueReceipt, queue_document
 from image_correction.wp8_evaluation import case_unit_request
 from image_correction.wp8_live_io import (
     MULTIPART_BOUNDARY,
@@ -67,7 +69,7 @@ from image_correction.wp8_live_io import (
 )
 from image_correction.wp8_live_io import parse_operator_output as parse_bounded_operator_output
 from image_correction.wp8_live_io import parse_telemetry as parse_bounded_telemetry
-from tests.config_factories import make_correction_api_limits
+from tests.config_factories import make_correction_api_limits, queue_settings
 
 WORKTREE = Path(__file__).resolve().parents[2]
 PROPERTY = settings(database=None, derandomize=True, deadline=None, max_examples=150)
@@ -698,6 +700,49 @@ def test_job_receipt_parser_accepts_the_server_clarification_and_refuses_malform
             )
 
 
+def _queue_block(started_at: datetime | None) -> dict[str, Any]:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    receipt = QueueReceipt(
+        job_id=JOB,
+        actor_id="wp8-test-actor",
+        request_sha256=DIGEST,
+        state="waiting" if started_at is None else "claimed",
+        accepted_at=now,
+        expires_at=None,
+        started_at=started_at,
+        deadline_at=None,
+        finished_at=None,
+        reason=None,
+        config_sha256=DIGEST,
+    )
+    return queue_document(QueuePosition(receipt, 1 if started_at is None else None, 3), now)
+
+
+def test_job_receipt_parser_reads_version_zero_only_for_a_job_that_never_started() -> None:
+    """``job-queue/1``: a waiting correction job has no store row, so its version is 0."""
+
+    waiting = _queue_block(None)
+    working = _queue_block(datetime(2026, 1, 1, tzinfo=UTC))
+
+    def parse(**changes: object) -> int:
+        body = json.dumps(_receipt(**changes)).encode()
+        return parse_job_receipt(body, expected_job_id=JOB, max_bytes=4_096).version
+
+    assert parse(queue=waiting, version=0) == 0
+    assert parse(queue=working, version=1) == 1
+    with pytest.raises(WP8LiveError, match="version"):
+        parse(queue=working, version=0)
+    for bad in (
+        None,
+        "waiting",
+        {},
+        waiting | {"contract": "job-queue/2"},
+        {key: value for key, value in waiting.items() if key != "started_at"},
+    ):
+        with pytest.raises(WP8LiveError, match="queue"):
+            parse(queue=bad, version=0)
+
+
 @pytest.mark.parametrize(
     "name", ["effective_preservation_mode", "preservation_mode_source", "candidate_review_mode"]
 )
@@ -903,7 +948,7 @@ JOBS_LIMITS = CorrectionJobsApiLimits(
     multipart=LIMITS,
     max_response_bytes=65_536,
     max_concurrent_jobs=2,
-    max_queue_jobs=4,
+    queue=queue_settings(),
     request_timeout_seconds=30.0,
     shutdown_timeout_seconds=5.0,
     allowed_origins=(),

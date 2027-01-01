@@ -2224,6 +2224,18 @@
       "class": "test-only",
       "reason": "The in-process image transport double serializes a synthetic generation with the candidate byte limit of the client settings fixture; no runtime code reads this call.",
       "call_sha256": "3f1beec241fdfbd48b6a2cb55053f35f672196f9e3e87e47429afc3df7cebd64"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_queue_handover.py::<module>::READERS::max_bytes=65536",
+      "class": "test-only",
+      "reason": "The queue hand-over fixture bounds its synthetic WP8 receipt body. Production callers declare their own response bounds.",
+      "call_sha256": "c03931a66f0bcc49dc55c37fc8761df8eb2c120d5e1d2470d553c046f2bcb43a"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_reads_version_zero_only_for_a_job_that_never_started.parse::-::max_bytes=4096",
+      "class": "test-only",
+      "reason": "The version-zero fixture bounds the synthetic receipt parsed in this assertion. It sets no client setting.",
+      "call_sha256": "57a30c30af7921ab0f5980a51239d6800610d8b793e570cb3fafd0546c5faaa1"
     }
   ]
 }

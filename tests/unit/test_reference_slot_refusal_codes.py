@@ -32,7 +32,7 @@ from image_correction.correction_jobs_api import (
     CorrectionJobsApiLimits,
     create_correction_jobs_app,
 )
-from tests.config_factories import make_correction_api_limits
+from tests.config_factories import make_correction_api_limits, queue_settings
 
 MAX_PARTS = 68
 ROUTES = ("/v1/correction/jobs", "/v1/correction/edit-jobs")
@@ -69,7 +69,7 @@ def _limits(max_parts: int) -> CorrectionJobsApiLimits:
         ),
         max_response_bytes=10_000,
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
+        queue=queue_settings(),
         request_timeout_seconds=2.0,
         shutdown_timeout_seconds=1.0,
         allowed_origins=("http://127.0.0.1:5173",),

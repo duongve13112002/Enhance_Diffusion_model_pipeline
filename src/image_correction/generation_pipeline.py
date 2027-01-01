@@ -177,6 +177,7 @@ from image_correction.generation_jobs import (
     GenerationJobStore,
     GenerationJobStoreError,
     TerminalProposal,
+    new_job_id,
     read_verified_bundle,
 )
 from image_correction.generation_keyword_evidence import (
@@ -326,6 +327,19 @@ from image_correction.image_headers import (
     require_single_frame_image,
 )
 from image_correction.images_edit_endpoint import build_image_payload
+from image_correction.job_queue import (
+    DispatchDrain,
+    QueueClaim,
+    QueueError,
+    QueuePosition,
+    QueuePump,
+    QueueReceipt,
+    UploadTurn,
+    can_finish,
+    forget_abandoned,
+    place_of_row,
+    queue_refusal,
+)
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     loads_bounded,
@@ -405,7 +419,7 @@ from image_correction.user_mask import (
 )
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
-from image_correction.wait_limits import bounded_offset, bounded_wait
+from image_correction.wait_limits import bounded_offset, bounded_wait, utc_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -499,12 +513,21 @@ _CALL_EVIDENCE_KEYS: Final = ("cloud_generation", "generator_errors")
 class GenerationPipelineError(RuntimeError):
     """A refusal or conflict with a fixed ``code`` and the HTTP status that carries it."""
 
-    def __init__(self, code: str, status: int = 400, *, detail: str = "") -> None:
+    def __init__(
+        self,
+        code: str,
+        status: int = 400,
+        *,
+        detail: str = "",
+        fields: Mapping[str, str | int | None] | None = None,
+    ) -> None:
         super().__init__(code)
         self.code = code
         self.status = status
         # Numbers behind a limit refusal (requested, limit); never request text.
         self.detail = detail
+        # The same numbers by name (setting, limit, usage) for a caller that acts on them.
+        self.fields = {} if fields is None else dict(fields)
 
 
 class StageFailureError(RuntimeError):
@@ -579,11 +602,13 @@ async def _await_unowned(tasks: Iterable[asyncio.Task[Any]]) -> None:
     ``wait_for``) must not reach them: ``asyncio.gather`` propagates a cancel to its children
     and would cancel a runner that is writing its terminal state. Only unfinished tasks are
     awaited (``gather`` over finished tasks completes without yielding, which spun the loop),
-    and the exception of every finished task is retrieved so none is logged late.
+    and the exception of every finished task is retrieved so none is logged late. A task of a
+    closed event loop can never finish: a queue pass that a runner's end started while its loop
+    was shutting down. It is not awaited; its job is still in the queue for the next start.
     """
 
     snapshot = tuple(tasks)
-    pending = [task for task in snapshot if not task.done()]
+    pending = [task for task in snapshot if can_finish(task)]
     if pending:
         await asyncio.wait(pending)
     for task in snapshot:
@@ -953,10 +978,11 @@ def _canonical_sha256(value: Any) -> str:
 
 
 def submission_from_document(document: Mapping[str, Any]) -> GenerationSubmission:
-    """The caller's submission a stored digest document was resolved from (resume).
+    """The caller's submission a stored digest document was resolved from (resume, queue).
 
-    The document's shape and types are checked by ``generation_resume.parse_request``; the
-    caller then re-resolves it and requires the same document and digest.
+    A resume checks the document's shape and types with ``generation_resume.parse_request``;
+    the queue reads back bytes it wrote, bound by their digest. Either caller then re-resolves
+    it and requires the same document and digest.
     """
 
     def image(value: Mapping[str, Any]) -> RequestImage:
@@ -971,8 +997,12 @@ def submission_from_document(document: Mapping[str, Any]) -> GenerationSubmissio
     stored_image = document["input_image"]
     references = document["user_references"]
     expected = requested.pop("expected_text", None)
+    scope = requested.pop("edit_scope", None)
+    mask = document.get("user_mask")
     return GenerationSubmission(
         expected_text=None if expected is None else tuple(expected),
+        edit_scope=None if scope is None else scope["kind"],
+        user_mask=None if mask is None else RequestMask(mask["sha256"], mask["media_type"]),
         prompt=document["prompt"],
         enhanced_prompt=document["enhanced_prompt"],
         seed=document["seed"],
@@ -2715,9 +2745,10 @@ class _RestoredWait:
 class GenerationPipelineService:
     """Durable, concurrent generation jobs over injected stages.
 
-    Admission: up to ``admission.max_concurrent_jobs`` jobs overlap; up to
-    ``max_queue_jobs`` more wait in ``accepted``; beyond that a submission is refused with
-    429. Model stages are bounded by ``max_concurrent_heavy_stages`` (1 keeps one heavy
+    Admission: up to ``admission.max_concurrent_jobs`` jobs overlap; every further one waits
+    on disk in the durable queue, without a count limit (decision 1205), and starts as soon as
+    a job slot is free. A waiting job holds no task, no image bytes and no store row. Model
+    stages are bounded by ``max_concurrent_heavy_stages`` (1 keeps one heavy
     model resident on the 8 GB profile), so CPU-side work overlaps while GPU stages
     serialize; the measured timeline is stored with the job and is never a claim of
     parallel GPU execution.
@@ -2802,7 +2833,22 @@ class GenerationPipelineService:
         self._sleep = sleep
         self._slots = asyncio.Semaphore(settings.admission.max_concurrent_jobs)
         self._heavy = _PriorityGate(settings.admission.max_concurrent_heavy_stages)
-        self._admit_lock = asyncio.Lock()
+        self._queue = store.waiting_queue(settings.admission, clock=clock)
+        # Held from a queue claim until its job has a runner or stays unstarted. Taken before
+        # ``_owner_lock``, never inside it.
+        self._claim_lock = asyncio.Lock()
+        # Every claim this process owns, until the job's terminal state is on its receipt.
+        self._claims: dict[str, QueueClaim] = {}
+        # Claimed jobs without a runner yet: the scan starts them from the queue's own copy.
+        self._unstarted: dict[str, QueueClaim] = {}
+        self._pump = QueuePump(
+            start_next=self._claim_one,
+            settle_due=self._settle_due,
+            own=self._own_operation,
+            scan_interval_seconds=settings.admission.queue.scan_interval_seconds,
+            logger=logger,
+        )
+        self._recovering = False
         self._owner_lock = asyncio.Lock()
         self._operations: set[asyncio.Task[Any]] = set()
         self._unpublished: set[str] = set()
@@ -2838,7 +2884,7 @@ class GenerationPipelineService:
     def has_owned_work(self) -> bool:
         """Report active work to the listener. An idle manual choice holds no worker."""
         return bool(self._concluding) or any(
-            not task.done()
+            can_finish(task)
             for task in self._operations | self._runners | self._selection_settlements
         )
 
@@ -2851,7 +2897,7 @@ class GenerationPipelineService:
             and not close.cancelled()
             and close.exception() is None
             and not self.has_owned_work
-            and not any(not timer.done() for timer in self._selection_timers)
+            and not any(can_finish(timer) for timer in self._selection_timers)
             and (self._instance is None or not self._instance.held)
         )
 
@@ -2901,12 +2947,75 @@ class GenerationPipelineService:
         # recovery could fail the first one's live jobs (held until ``aclose``). A hold
         # released by an earlier ``aclose`` is taken again, never trusted.
         self._instance = ensure_store_instance(self._instance, self._store.database_path)
+        self._recovering = True
+        try:
+            recovered = await self._recover()
+        finally:
+            self._recovering = False
+        self._pump.kick()
+        return recovered
+
+    async def _recover(self) -> tuple[tuple[str, GenerationJobState, str], ...]:
+        """Reconcile the queue and the store before the first claim of this process."""
+
+        await self._db(self._queue.recover)
+        not_begun = await self._db(self._claims_not_begun)
+        # The resume scan and a cancel leave these alone until they have a runner.
+        self._unpublished |= not_begun
+        try:
+            recovered = await self._recover_store(not_begun)
+            await self._recover_claims(not_begun)
+        finally:
+            self._unpublished -= not_begun
+        return recovered
+
+    def _claims_not_begun(self) -> frozenset[str]:
+        """Claimed jobs no stage of which ever ran: the queue still holds their inputs."""
+
+        found: set[str] = set()
+        after = 0
+        while (entry := self._queue.pending_claim(after=after)) is not None:
+            after, job_id, _token = entry
+            job = self._store.get_job(job_id)
+            if job is None or (
+                job.state is GenerationJobState.ACCEPTED
+                and not job.cancel_requested
+                and job.config_sha256 == self._config_sha256
+                and job.stored_deadline > self._clock()
+                and not self._queue.inputs_released(job_id)
+            ):
+                found.add(job_id)
+        return frozenset(found)
+
+    async def _recover_claims(self, not_begun: frozenset[str]) -> None:
+        """Take over every claim of the stopped process: start it, keep it or settle it."""
+
+        after = 0
+        while (entry := await self._db(self._queue.pending_claim, after=after)) is not None:
+            after, job_id, token = entry
+            receipt = await self._db(self._queue.receipt, job_id)
+            assert receipt is not None
+            if job_id in not_begun:
+                self._claims[job_id] = self._unstarted[job_id] = QueueClaim(receipt, token, ())
+                await self._start_unstarted(job_id)
+                continue
+            try:
+                self._claims[job_id] = await self._db(self._queue.adopt_claim, job_id, token=token)
+            except QueueError as error:
+                logger.error("generation job %s claim not adopted: %s", job_id, error.code)
+                continue
+            await self._settle_receipt(job_id)
+
+    async def _recover_store(
+        self, not_begun: frozenset[str]
+    ) -> tuple[tuple[str, GenerationJobState, str], ...]:
         async with self._owner_lock:
             recovered = list(
                 await self._db(
                     self._store.recover_interrupted,
                     now=self._clock(),
                     config_sha256=self._config_sha256,
+                    not_begun=not_begun,
                 )
             )
         waiting = await asyncio.to_thread(self._store.waiting_selection_jobs)
@@ -3004,12 +3113,15 @@ class GenerationPipelineService:
 
         if self._close_task is None:
             self._closing = True
+            self.stop_dispatch()
             self._close_task = asyncio.create_task(self._close())
         await asyncio.shield(self._close_task)
 
     async def _close(self) -> None:
         # Every admission registered before closing either publishes or settles its durable
-        # row while the dependencies and store hold are still live.
+        # row while the dependencies and store hold are still live. A claimed job without a
+        # runner stays in the queue: the next start runs it.
+        forget_abandoned(self._operations)
         await _await_unowned(self._operations)
         for run in self._runs.values():
             run.shutdown = True
@@ -3067,11 +3179,286 @@ class GenerationPipelineService:
         task = asyncio.create_task(self._run(run, point))
         self._tasks[run.job_id] = task
         self._runners.add(task)
-        task.add_done_callback(self._runners.discard)
+        task.add_done_callback(self._runner_ended)
 
-    async def _publish_runner(
-        self, run: _Run, point: _ResumePoint | None = None, *, ready: bool = True
+    def _runner_ended(self, task: asyncio.Task[None]) -> None:
+        self._runners.discard(task)
+        self._pump.kick()
+
+    # --- queue dispatch ----------------------------------------------------------------
+
+    def hold_dispatch_while(self, held: Callable[[], bool]) -> None:
+        """Hold dispatch while the supplied condition is true."""
+
+        self._pump.held = held
+
+    def bind_dispatch_drain(self, drain: DispatchDrain) -> None:
+        self._pump.drain = drain
+
+    def stop_dispatch(self) -> None:
+        self._pump.stop()
+
+    @property
+    def max_concurrent_uploads(self) -> int:
+        return self._settings.admission.queue.max_concurrent_uploads
+
+    def _may_claim(self) -> bool:
+        running = sum(not task.done() for task in self._runners) + len(self._unstarted)
+        return (
+            self._pump.may_start()
+            and not self._recovering
+            and running < self._settings.admission.max_concurrent_jobs
+        )
+
+    async def _settle_due(self) -> None:
+        if self._recovering:
+            return
+        await self._reap_stranded()
+        for job_id in list(self._claims):
+            if job_id not in self._tasks and job_id not in self._unstarted:
+                await self._settle_receipt(job_id)
+        for job_id in list(self._unstarted):
+            await self._start_unstarted(job_id)
+        while not self._closing and await self._db(self._queue.expire_next) is not None:
+            pass
+
+    async def _claim_one(self) -> bool:
+        """Start or settle the next job in line; False when no waiting job can start."""
+
+        async with self._claim_lock:
+            if not self._may_claim():
+                return False
+            result = await self._db(
+                self._queue.claim_next,
+                execution_seconds=self._settings.deadlines.job_seconds,
+                may_start=self._pump.may_start,
+                start_fence=self._pump.start_fence,
+                monotonic=self._monotonic,
+            )
+            if isinstance(result, QueueClaim):
+                await self._start_claim(result)
+            return result is not None
+
+    async def _start_unstarted(self, job_id: str) -> None:
+        """Start a claimed job from the queue's own copy of its inputs."""
+
+        async with self._claim_lock:
+            held = self._unstarted.get(job_id)
+            if held is None or not self._pump.may_start():
+                return
+            deadline = held.deadline_monotonic
+
+            def expired() -> bool:
+                assert deadline is not None
+                return self._monotonic() >= deadline
+
+            claim = await self._db(
+                self._queue.restore_claim,
+                job_id,
+                token=held.token,
+                deadline_expired=None if deadline is None else expired,
+            )
+            if claim is None:
+                return  # The input is unreadable for now; the next scan reads it again.
+            if isinstance(claim, QueueReceipt):
+                # The queue ended it (deadline passed or input lost); a registered row follows.
+                del self._unstarted[job_id]
+                del self._claims[job_id]
+                job = await self._db(self._store.get_job, job_id)
+                if job is not None and not job.terminal:
+                    await self._end_unstarted_row(
+                        job, GenerationJobState(claim.state), claim.reason or claim.state
+                    )
+                return
+            await self._start_claim(replace(claim, deadline_monotonic=deadline))
+
+    async def _start_claim(self, claim: QueueClaim) -> None:
+        """Register the job, take its inputs over and start its runner, in this order.
+
+        A stop, a drain or a close before the hand-over leaves the inputs in the queue, so the
+        next start runs the job from them; after it the job counts as started and the store's
+        interruption policy applies. No stage runs before the hand-over, so no work is ever done
+        twice.
+        """
+
+        job_id = claim.receipt.job_id
+        self._unpublished.add(job_id)
+        try:
+            deadline = claim.deadline_monotonic
+            if deadline is None:
+                # Restoring from disk is the only conversion from the durable UTC deadline.
+                left = (_claim_deadline(claim) - self._clock()).total_seconds()
+                deadline = self._monotonic() + min(left, self._settings.deadlines.job_seconds)
+                claim = replace(claim, deadline_monotonic=deadline)
+            self._claims[job_id] = self._unstarted[job_id] = claim
+            if not self._pump.may_start():
+                return
+            if deadline <= self._monotonic():
+                raise QueueError("deadline_exceeded")
+            run = await self._register_claim(claim, deadline)
+            if not await self._db(
+                self._queue.release_inputs,
+                claim,
+                may_start=self._pump.may_start,
+                start_fence=self._pump.start_fence,
+            ):
+                return
+            del self._unstarted[job_id]
+            await self._publish_claimed(run)
+        except StageFailureError as refusal:
+            await self._refuse_claim(claim, GenerationJobState.FAILED, refusal.code)
+        except QueueError as error:
+            timed_out = error.code == "deadline_exceeded"
+            state = GenerationJobState.TIMED_OUT if timed_out else GenerationJobState.FAILED
+            await self._refuse_claim(claim, state, error.code)
+        except Exception as error:
+            # Nothing began: the job keeps its claim and the next scan starts it again.
+            logger.error("generation job %s not started: %s", job_id, type(error).__name__)
+            await self._end_if_cancelled(claim)
+        finally:
+            self._unpublished.discard(job_id)
+
+    async def _end_if_cancelled(self, claim: QueueClaim) -> None:
+        """End a job that could not start and was cancelled meanwhile, instead of retrying it."""
+
+        try:
+            job = await self._db(self._store.get_job, claim.receipt.job_id)
+        except Exception as error:
+            logger.error("generation claim not read: %s", type(error).__name__)
+            return
+        if job is not None and job.cancel_requested and not job.terminal:
+            await self._refuse_claim(claim, GenerationJobState.CANCELLED, CANCELLED_BY_CALLER)
+
+    async def _publish_claimed(self, run: _Run) -> None:
+        try:
+            await self._publish_runner(run)
+        except Exception as error:
+            logger.error("generation job %s not published: %s", run.job_id, type(error).__name__)
+            # The inputs are handed over, so the row must end: the scan retries this write.
+            self._stranded[run.job_id] = run.resumes
+
+    async def _register_claim(self, claim: QueueClaim, deadline_monotonic: float) -> _Run:
+        receipt = claim.receipt
+        if receipt.config_sha256 != self._config_sha256:
+            raise StageFailureError("config_changed")
+        key, resolved, images = self._queued_request(claim)
+        mask_info = None
+        if resolved.requested.user_mask is not None:
+            try:
+                mask_info = await self._db(self._validate_request_mask, resolved, images)
+            except GenerationPipelineError as error:
+                raise StageFailureError(error.code) from None
+        await self._db(
+            self._store.create_job,
+            actor_id=receipt.actor_id,
+            idempotency_key=key,
+            request_sha256=receipt.request_sha256,
+            config_sha256=self._config_sha256,
+            deadline_at=_claim_deadline(claim),
+            now=self._clock(),
+            job_id=receipt.job_id,
+            queue_claim=(self._queue, claim),
+        )
+        run = _Run(
+            job_id=receipt.job_id,
+            submission=resolved,
+            deadline_monotonic=deadline_monotonic,
+            request_images=images,
+        )
+        run.record["request"] = resolved.record_document()
+        run.record["escalation_job_id"] = run.job_id
+        if mask_info is not None:
+            artifact = await self._put_artifact(
+                run, "request_mask", 0, images[-1], media_type=USER_MASK_MEDIA_TYPE
+            )
+            run.record["user_mask"] = {
+                "sha256": artifact.sha256,
+                "width": mask_info.width,
+                "height": mask_info.height,
+                "editable_pixels": mask_info.editable_pixels,
+            }
+        if self._resume:
+            await self._store_request(run.job_id, resolved, images)
+        return run
+
+    def _queued_request(
+        self, claim: QueueClaim
+    ) -> tuple[str, ResolvedSubmission, tuple[bytes, ...]]:
+        """The admitted request, resolved again and required to be the one the receipt binds."""
+
+        try:
+            document = loads_bounded(claim.parts[0], max_depth=MAX_STORED_JSON_DEPTH)
+            if document["schema"] != _QUEUED_REQUEST_SCHEMA:
+                raise ValueError("queued request schema")
+            key = document["idempotency_key"]
+            resolved = self._resolve(submission_from_document(document["submission"]))
+            images = bind_request_images(resolved, claim.parts[1:])
+        except (GenerationPipelineError, LookupError, RecursionError, TypeError, ValueError):
+            raise StageFailureError(REQUEST_UNAVAILABLE) from None
+        if resolved.sha256() != claim.receipt.request_sha256:
+            raise StageFailureError(REQUEST_UNAVAILABLE)
+        return key, resolved, images
+
+    async def _refuse_claim(
+        self, claim: QueueClaim, state: GenerationJobState, reason: str
     ) -> None:
+        """End a claimed job that never started. A failed write leaves it to the next scan."""
+
+        job_id = claim.receipt.job_id
+        try:
+            job = await self._db(self._store.get_job, job_id)
+            if job is None:
+                await self._db(self._queue.finish, claim, state=state, reason=reason)
+                self._claims.pop(job_id, None)
+            elif not job.terminal:
+                await self._end_unstarted_row(job, state, reason)
+            else:
+                await self._settle_receipt(job_id)
+        except QueueError as error:
+            # The receipt no longer belongs to this claim: nothing of it is left to end here.
+            logger.error("generation job %s claim lost: %s", job_id, error.code)
+            self._claims.pop(job_id, None)
+        except Exception as error:
+            logger.error("generation job %s not ended: %s", job_id, type(error).__name__)
+            return
+        self._unstarted.pop(job_id, None)
+
+    async def _end_unstarted_row(
+        self, job: GenerationJob, state: GenerationJobState, reason: str
+    ) -> None:
+        await self._finalize(
+            job.job_id,
+            state,
+            reason,
+            {**job.record, "failure": reason},
+            epoch=_resumes_of(job.record),
+        )
+
+    async def _settle_receipt(self, job_id: str) -> None:
+        """Copy the stored end of a job onto its queue receipt; the store is the authority."""
+
+        claim = self._claims.get(job_id)
+        if claim is None:
+            return
+        try:
+            job = await self._db(self._store.get_job, job_id)
+            if job is None or not job.terminal:
+                return
+            await self._db(
+                self._queue.finish,
+                claim,
+                state=job.state,
+                reason=job.reason_code or job.state.value,
+            )
+        except QueueError as error:
+            logger.error("generation job %s receipt not settled: %s", job_id, error.code)
+        except Exception as error:
+            # The scan, or the next start, writes it again.
+            logger.error("generation job %s receipt pending: %s", job_id, type(error).__name__)
+            return
+        self._claims.pop(job_id, None)
+
+    async def _publish_runner(self, run: _Run, point: _ResumePoint | None = None) -> None:
         """Order owner registration against a cancel while the job has no runner."""
 
         async with self._owner_lock:
@@ -3081,8 +3468,6 @@ class GenerationPipelineService:
             if latest.cancel_requested:
                 run.cancel.set()
                 await self._finalize_incident(run, failure=None, cancelled=True)
-            elif not ready:
-                await self._finalize_incident(run, failure=REQUEST_UNAVAILABLE)
             elif self._closing:
                 if not self._resume:
                     await self._finalize_incident(run, failure=None, shutdown=True)
@@ -3100,7 +3485,8 @@ class GenerationPipelineService:
         (a timeout around this wait never cancels a concluding job).
         """
 
-        while any(not task.done() for task in self._operations | self._runners):
+        forget_abandoned(self._operations)
+        while any(can_finish(task) for task in self._operations | self._runners):
             await _await_unowned(self._operations | self._runners)
 
     # --- admission -------------------------------------------------------------------
@@ -3369,6 +3755,7 @@ class GenerationPipelineService:
         idempotency_key: str,
         submission: GenerationSubmission,
         images: Sequence[bytes] = (),
+        turn: UploadTurn | None = None,
     ) -> tuple[GenerationJob, bool]:
         """Admit a job (``(job, created)``); a refusal creates no job and calls no stage.
 
@@ -3382,16 +3769,14 @@ class GenerationPipelineService:
         self._require_open()
         resolved = self._resolve(submission)
         request_parts = bind_request_images(resolved, images)
-        mask_info = None
         if submission.user_mask is not None:
-            mask_info = await run_non_abandonable_thread(
-                self._validate_request_mask, resolved, request_parts
-            )
-        return await asyncio.shield(
-            self._own_operation(
-                self._submit(actor_id, idempotency_key, resolved, request_parts, mask_info)
-            )
+            await run_non_abandonable_thread(self._validate_request_mask, resolved, request_parts)
+        admission = self._own_operation(
+            self._submit(actor_id, idempotency_key, resolved, request_parts)
         )
+        if turn is not None:
+            turn.carry(admission)
+        return await asyncio.shield(admission)
 
     def _validate_request_mask(
         self, resolved: ResolvedSubmission, parts: tuple[bytes, ...]
@@ -3443,82 +3828,74 @@ class GenerationPipelineService:
         idempotency_key: str,
         resolved: ResolvedSubmission,
         request_images: tuple[bytes, ...],
-        mask_info: ValidatedUserMask | None = None,
     ) -> tuple[GenerationJob, bool]:
         digest = resolved.sha256()
-        admission = self._settings.admission
-        capacity = admission.max_concurrent_jobs + admission.max_queue_jobs
-        admitted_at = self._monotonic()
-        now = self._clock()
-        budget = self._settings.deadlines.job_seconds
+        self._require_open()
+        await self._reap_stranded()
+        began = self._monotonic()
         try:
-            async with self._admit_lock:
-                self._require_open()
-                replay = await asyncio.to_thread(
-                    self._store.lookup_replay,
-                    actor_id=actor_id,
-                    idempotency_key=idempotency_key,
-                    request_sha256=digest,
-                    now=now,
-                )
-                if replay is not None:
-                    return replay, False
-                try:
-                    deadline_at = now + timedelta(seconds=budget)
-                except OverflowError:
-                    raise GenerationPipelineError("job_deadline_unrepresentable") from None
-                # New-job admission only: a replay of an existing job never meets the budget.
-                await self._check_cloud_budget(resolved)
-                await self._reap_stranded()
-                open_jobs = await asyncio.to_thread(self._store.count_open)
-                if open_jobs - len(self._stranded) >= capacity:
-                    raise GenerationPipelineError("generation_queue_full", 429)
-                async with self._owner_lock:
-                    self._require_open()
-                    job, created = await self._db(
-                        self._store.create_job,
-                        actor_id=actor_id,
-                        idempotency_key=idempotency_key,
-                        request_sha256=digest,
-                        config_sha256=self._config_sha256,
-                        deadline_at=deadline_at,
-                        now=now,
-                    )
-                    if created:
-                        self._unpublished.add(job.job_id)
+            prior = await self._replay(actor_id, idempotency_key, digest)
+            if prior is not None:
+                return prior, False
+            try:
+                utc_deadline(self._clock(), self._settings.deadlines.job_seconds)
+            except OverflowError:
+                raise GenerationPipelineError("job_deadline_unrepresentable") from None
+            # New-job admission only: a replay of an existing job never meets the budget.
+            await self._check_cloud_budget(resolved)
+            self._require_open()
+            began = self._monotonic()
+            receipt, created = await self._db(
+                self._queue.accept,
+                job_id=new_job_id(),
+                actor_id=actor_id,
+                idempotency_key=idempotency_key,
+                request_sha256=digest,
+                config_sha256=self._config_sha256,
+                parts=(_queued_request_part(idempotency_key, resolved), *request_images),
+            )
+        except GenerationPipelineError:
+            raise
         except GenerationJobConflictError as error:
             raise GenerationPipelineError(error.code, 409) from None
         except ValueError:
             raise GenerationPipelineError("identifier_invalid") from None
+        except Exception as error:
+            raise self._admission_refusal(error, began) from error
         if created:
-            run = _Run(
-                job_id=job.job_id,
-                submission=resolved,
-                deadline_monotonic=admitted_at + budget,
-                request_images=request_images,
-            )
-            run.record["request"] = resolved.record_document()
-            run.record["escalation_job_id"] = job.job_id
-            try:
-                if mask_info is not None:
-                    artifact = await self._put_artifact(
-                        run, "request_mask", 0, request_images[-1], media_type=USER_MASK_MEDIA_TYPE
-                    )
-                    run.record["user_mask"] = {
-                        "sha256": artifact.sha256,
-                        "width": mask_info.width,
-                        "height": mask_info.height,
-                        "editable_pixels": mask_info.editable_pixels,
-                    }
-                if self._resume:
-                    await self._store_request(job.job_id, resolved, request_images)
-                await self._publish_runner(run)
-            except (Exception, asyncio.CancelledError):
-                await self._publish_runner(run, ready=False)
-                raise
-            finally:
-                self._unpublished.discard(job.job_id)
-        return job, created
+            self._pump.kick()
+        return await self.get(actor_id, receipt.job_id), created
+
+    async def _replay(self, actor_id: str, key: str, digest: str) -> GenerationJob | None:
+        receipt = await asyncio.to_thread(self._queue.find, actor_id=actor_id, idempotency_key=key)
+        if receipt is not None:
+            if receipt.request_sha256 != digest:
+                raise GenerationPipelineError("idempotency_key_reused", 409)
+            return await self.get(actor_id, receipt.job_id)
+        # A job admitted before the queue existed keeps its key in the store alone.
+        return await asyncio.to_thread(
+            self._store.lookup_replay,
+            actor_id=actor_id,
+            idempotency_key=key,
+            request_sha256=digest,
+            now=self._clock(),
+        )
+
+    def _admission_refusal(self, error: Exception, began: float) -> Exception:
+        if isinstance(error, QueueError) and error.code in _REUSED_KEY_CODES:
+            return GenerationPipelineError("idempotency_key_reused", 409)
+        refusal = queue_refusal(
+            error,
+            queue_block="generation_pipeline.admission.queue",
+            busy_setting="generation_pipeline.store.busy_timeout_ms",
+            busy_timeout_ms=self._store.limits.busy_timeout_ms,
+            waited_ms=round((self._monotonic() - began) * 1000),
+        )
+        if refusal is None:
+            return error
+        return GenerationPipelineError(
+            refusal.code, refusal.status, detail=refusal.detail, fields=refusal.fields
+        )
 
     # --- queries ---------------------------------------------------------------------
 
@@ -3527,10 +3904,29 @@ class GenerationPipelineService:
         # correction listener answers 403 for the same condition: a recorded PM decision.
         if job_id in self._stranded and not self._closing:
             await asyncio.shield(self._own_operation(self._reap_stranded()))
-        job = await asyncio.to_thread(self._store.get_job, job_id)
-        if job is None or job.actor_id != actor_id:
+        return await asyncio.to_thread(self._read_job, actor_id, job_id)
+
+    def _read_job(self, actor_id: str, job_id: str) -> GenerationJob:
+        # The queue is read first: a job claimed in between then has its row below.
+        place = self._place(actor_id, job_id)
+        job = self._store.get_job(job_id)
+        if job is None:
+            if place is None:
+                raise GenerationPipelineError("generation_job_not_found", 404)
+            return _queued_view(place)
+        if job.actor_id != actor_id:
             raise GenerationPipelineError("generation_job_not_found", 404)
-        return job
+        if place is not None and place.receipt.started_at is None:
+            place = self._place(actor_id, job_id)
+        if place is not None:
+            place = place_of_row(place, ended=job.terminal)
+        return replace(job, queue=place)
+
+    def _place(self, actor_id: str, job_id: str) -> QueuePosition | None:
+        try:
+            return self._queue.position(job_id, actor_id=actor_id)
+        except ValueError:
+            return None  # No queue identifier, so no queued job of this actor.
 
     async def prompt_text_view(
         self, actor_id: str, job_id: str
@@ -3596,6 +3992,21 @@ class GenerationPipelineService:
         job = await self.get(actor_id, job_id)
         if job.terminal:
             raise GenerationPipelineError("job_already_terminal", 409)
+        if job.queue is not None and job.queue.receipt.started_at is None:
+            receipt = await self._db(self._queue.cancel_waiting, job_id, actor_id=actor_id)
+            if receipt is not None and receipt.started_at is None:
+                return  # It ended without ever starting.
+        stored = await asyncio.to_thread(self._store.get_job, job_id)
+        if stored is None or (job_id in self._unstarted and job_id not in self._unpublished):
+            async with self._claim_lock:
+                # A claim in progress has now either a runner or no work at all.
+                claim = self._unstarted.get(job_id)
+                if claim is not None:
+                    await self._refuse_claim(
+                        claim, GenerationJobState.CANCELLED, CANCELLED_BY_CALLER
+                    )
+                    return
+        # A stored job takes the durable flag without waiting for any claim: publication reads it.
         async with self._owner_lock:
             cancelled = await self._db(self._store.request_cancel, job_id)
             if not cancelled.terminal:
@@ -4175,7 +4586,7 @@ class GenerationPipelineService:
         if recorded is not None and recorded != dict(limits.identity):
             raise ResumeRefusedError(GENERATOR_CHANGED)
         restored_at = self._monotonic()
-        seconds = (job.deadline_at - self._clock()).total_seconds()
+        seconds = (job.stored_deadline - self._clock()).total_seconds()
         run = _Run(
             job_id=job.job_id,
             submission=submission,
@@ -9333,6 +9744,7 @@ class GenerationPipelineService:
             attempt = [(GenerationJobState.FAILED, PERSIST_FAILED, smallest, True)]
             if await self._write_terminal(job_id, attempt, epoch) != "failed":
                 self._stranded.pop(job_id, None)
+                await self._settle_receipt(job_id)
 
     async def _stored_end(self, job_id: str) -> tuple[str, GenerationJobState, str] | None:
         job = await self._db(self._store.get_job, job_id)
@@ -9360,8 +9772,8 @@ class GenerationPipelineService:
         may announce the outcome.
 
         Order: the full record, a minimal record (replacing the stored one), the smallest
-        one. A job none of them could be written for is excluded from the admission count
-        and retried by later submissions and lookups, so it never holds a queue slot.
+        one. A job none of them could be written for is retried by the queue scan and by later
+        submissions and lookups; it holds no job slot meanwhile.
         """
 
         assert state in TERMINAL_STATES
@@ -9377,6 +9789,7 @@ class GenerationPipelineService:
             )
         if outcome == "failed":
             self._stranded[job_id] = epoch
+        await self._settle_receipt(job_id)
         ended = self._runs.pop(job_id, None)
         if (
             ended is not None
@@ -9399,6 +9812,56 @@ _RESULT_STATES: Final = frozenset(
         GenerationJobState.NOT_COMPLETED,
     }
 )
+
+
+# Protocol-bound: the queue's metadata part of a waiting generation request.
+_QUEUED_REQUEST_SCHEMA: Final = "generation-queued-request/1"
+# The queue's names for one public condition: the key already names another request.
+_REUSED_KEY_CODES: Final = frozenset({"queue_idempotency_conflict", "queue_legacy_job_exists"})
+
+
+def _queued_request_part(idempotency_key: str, resolved: ResolvedSubmission) -> bytes:
+    """Canonical, so a repeated request has the same bytes and replays its receipt."""
+
+    return encode_document(
+        {
+            "schema": _QUEUED_REQUEST_SCHEMA,
+            "idempotency_key": idempotency_key,
+            "submission": resolved.document(),
+        }
+    )
+
+
+def _claim_deadline(claim: QueueClaim) -> datetime:
+    deadline = claim.receipt.deadline_at
+    if deadline is None:
+        raise QueueError("queue_clock_invalid")
+    return deadline
+
+
+def _queued_view(place: QueuePosition) -> GenerationJob:
+    """A job that has no store row: it waits, starts right now, or ended without starting."""
+
+    receipt = place.receipt
+    ended = receipt.finished_at is not None
+    return GenerationJob(
+        job_id=receipt.job_id,
+        actor_id=receipt.actor_id,
+        state=GenerationJobState(receipt.state),
+        # 0 exactly while the job waits. A stored row starts at 1, so the number never falls.
+        version=0 if receipt.started_at is None and not ended else 1,
+        request_sha256=receipt.request_sha256,
+        config_sha256=receipt.config_sha256 or "",
+        created_at=receipt.accepted_at,
+        updated_at=receipt.finished_at or receipt.started_at or receipt.accepted_at,
+        deadline_at=receipt.deadline_at,
+        terminal_at=receipt.finished_at,
+        cancel_requested=receipt.state == GenerationJobState.CANCELLED.value,
+        # A reason on an open job (an unreadable input) stays in the queue block.
+        reason_code=receipt.reason if ended else None,
+        record={},
+        queue=place,
+    )
 
 
 def _bind_selection_record(record: dict[str, Any]) -> None:
@@ -9869,7 +10332,7 @@ def job_document(job: GenerationJob) -> dict[str, Any]:
         "reason_code": job.reason_code,
         "created_at": job.created_at.isoformat(),
         "updated_at": job.updated_at.isoformat(),
-        "deadline_at": job.deadline_at.isoformat(),
+        "deadline_at": None if job.deadline_at is None else job.deadline_at.isoformat(),
         "terminal_at": None if job.terminal_at is None else job.terminal_at.isoformat(),
         "cancel_requested": job.cancel_requested,
         "generation": _generation_view(job.record),

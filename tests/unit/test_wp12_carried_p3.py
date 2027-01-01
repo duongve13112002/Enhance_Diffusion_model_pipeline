@@ -17,6 +17,7 @@ from image_correction.correction_runtime import (
     CorrectionRuntimeError,
     DurableCorrectionRuntime,
 )
+from tests.config_factories import EmptyQueue, queue_settings
 
 
 @pytest.mark.asyncio
@@ -50,7 +51,9 @@ async def test_duplicate_planning_start_is_a_dedicated_refusal(project_tmp: Path
 class _RecordingRuntime:
     def __init__(self) -> None:
         self.failures: list[str] = []
-        self.store = SimpleNamespace(get_job=lambda _job_id: None)
+        self.store = SimpleNamespace(
+            get_job=lambda _job_id: None, waiting_queue=lambda _settings: EmptyQueue()
+        )
 
     def record_background_failure(self, job_id: str) -> None:
         self.failures.append(job_id)
@@ -61,7 +64,7 @@ def _dispatcher(runtime: _RecordingRuntime) -> DurableCorrectionDispatcher:
         runtime=runtime,  # type: ignore[arg-type]
         planning_factory=lambda *_args: None,  # type: ignore[arg-type,return-value]
         max_concurrent_jobs=2,
-        max_queue_jobs=2,
+        queue=queue_settings(),
         shutdown_timeout_seconds=5.0,
     )
 

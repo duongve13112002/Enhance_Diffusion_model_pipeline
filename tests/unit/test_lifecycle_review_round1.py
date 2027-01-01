@@ -265,6 +265,7 @@ async def test_liferev04_large_representable_budget_is_exact(tmp_path: Path, sec
             submission=GenerationSubmission(prompt=stages.plan_text),
         )
         await asyncio.wait_for(service.wait_idle(), timeout=5)
+        job = await service.get("actor", job.job_id)
         assert job.deadline_at == NOW + timedelta(seconds=seconds)
         assert observed == [seconds]
     finally:

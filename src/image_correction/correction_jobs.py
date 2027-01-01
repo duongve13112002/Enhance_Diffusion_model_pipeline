@@ -53,6 +53,14 @@ from image_correction.deliverable_label import (
     edit_label_for,
 )
 from image_correction.gpu_lease import _lock_file, _unlock_file
+from image_correction.job_queue import (
+    DurableJobQueue,
+    QueueClaim,
+    QueueStates,
+    initialize_queue,
+    receipt_agrees,
+    require_legacy_submission_available,
+)
 from image_correction.json_depth import (
     MAX_STORED_JSON_DEPTH,
     JsonDepthError,
@@ -73,6 +81,7 @@ from image_correction.wait_limits import (
 
 if TYPE_CHECKING:
     from image_correction.audit_receipt import GeneratedSourceDispatch
+    from image_correction.config import QueueSettings
     from image_correction.keep_unchanged import KeepUnchangedEvidence
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 
@@ -231,6 +240,19 @@ class CorrectionJobState(StrEnum):
         }
 
 
+def correction_receipt_agrees(queue: object, state: str, version: int) -> bool:
+    """Whether the queue block of a correction receipt can be true with its state and version."""
+
+    return receipt_agrees(
+        queue,
+        version=version,
+        waiting=state == CorrectionJobState.QUEUED,
+        unstarted_end=state
+        in {CorrectionJobState.CANCELLED, CorrectionJobState.TIMED_OUT, CorrectionJobState.FAILED},
+        terminal=CorrectionJobState(state).is_terminal,
+    )
+
+
 class CorrectionArtifactKind(StrEnum):
     """Immutable artifact roles retained by a correction job."""
 
@@ -318,6 +340,12 @@ _DELIVERABLE_KINDS: Final = frozenset(
 )
 # Protocol-bound bound of one DELIVERABLE record, read back before it is trusted.
 _DELIVERABLE_MAX_BYTES: Final = 65_536
+
+
+def _queued_key_sha256(actor_id: str, idempotency_key: str) -> str:
+    """The stored key of a queued job: the column is globally unique, queue keys are per actor."""
+
+    return hashlib.sha256(f"queue\0{actor_id}\0{idempotency_key}".encode()).hexdigest()
 
 
 def correction_request_digest(
@@ -832,7 +860,8 @@ class CorrectionJobStore:
     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
 
     # Protocol-bound: quiescent migration fences binaries without B-bracket handoff.
-    _SCHEMA_VERSION = 9
+    _SCHEMA_VERSION = 10
+    _PRE_QUEUE_SCHEMA_VERSION = 9
     _PRE_POLICY_SCHEMA_VERSION = 8
     _PRE_HANDOFF_SCHEMA_VERSION = 7
     _PRE_PLACEMENT_SCHEMA_VERSION = 6
@@ -936,6 +965,10 @@ class CorrectionJobStore:
         return self._database_path
 
     @property
+    def busy_timeout_ms(self) -> int:
+        return self._limits.busy_timeout_ms
+
+    @property
     def artifact_root(self) -> Path:
         return self._artifact_root
 
@@ -959,6 +992,7 @@ class CorrectionJobStore:
         effective_preservation_mode: str | None = None,
         preservation_mode_source: str | None = None,
         candidate_review_mode: str | None = None,
+        queue_claim: tuple[DurableJobQueue, QueueClaim] | None = None,
     ) -> tuple[DurableCorrectionJob, bool]:
         """Create a job or return the exact prior idempotent submission."""
 
@@ -977,7 +1011,35 @@ class CorrectionJobStore:
         self._require_transaction_capacity(2)
         key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
         now = datetime.now(UTC)
-        with self._write_transaction() as connection:
+        accepted = now
+        transaction = self._write_transaction()
+        if queue_claim is not None:
+            queue, claim = queue_claim
+            if (
+                queue.database_path != self.database_path
+                or claim.receipt.job_id != job_id
+                or claim.receipt.deadline_at != deadline
+                or claim.receipt.started_at is None
+            ):
+                raise CorrectionJobConflictError("queue_claim_mismatch")
+            transaction = queue.register_inputs(
+                claim,
+                actor_id=actor_id,
+                idempotency_key=idempotency_key,
+                request_sha256=request_sha256,
+            )
+            key_sha256 = _queued_key_sha256(actor_id, idempotency_key)
+            now = claim.receipt.started_at
+            accepted = claim.receipt.accepted_at
+        with transaction as connection:
+            if queue_claim is None:
+                require_legacy_submission_available(
+                    connection,
+                    job_id=job_id,
+                    actor_id=actor_id,
+                    idempotency_key=idempotency_key,
+                    now=now,
+                )
             if reviewed_parent is not None:
                 parent_id, parent_etag, evidence_kind, evidence_sha256 = reviewed_parent
                 _validate_identifier(parent_id, "parent_job_id")
@@ -1034,6 +1096,8 @@ class CorrectionJobStore:
                         "idempotency key was used for another correction request"
                     )
                 existing = self._load_job(connection, job_id)
+                if queue_claim is not None and existing.deadline_at != deadline:
+                    raise CorrectionJobConflictError("queue_claim_mismatch")
                 if (
                     existing.effective_preservation_mode,
                     existing.preservation_mode_source,
@@ -1077,7 +1141,7 @@ class CorrectionJobStore:
                     request_sha256,
                     CorrectionJobState.SUBMITTED.value,
                     initial,
-                    now.isoformat(),
+                    accepted.isoformat(),
                     now.isoformat(),
                     deadline.isoformat(),
                     effective_preservation_mode,
@@ -1097,6 +1161,52 @@ class CorrectionJobStore:
                 version=1,
             )
             return self._load_job(connection, job_id), True
+
+    def waiting_queue(
+        self,
+        settings: QueueSettings,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> DurableJobQueue:
+        return DurableJobQueue(
+            project_root=self._project_root,
+            database=self._database_path,
+            connection=self._connection,
+            write=self._write_transaction,
+            states=QueueStates(
+                CorrectionJobState.QUEUED,
+                CorrectionJobState.SUBMITTED,
+                CorrectionJobState.CANCELLED,
+                CorrectionJobState.TIMED_OUT,
+                CorrectionJobState.FAILED,
+                frozenset(state for state in CorrectionJobState if state.is_terminal),
+            ),
+            settings=settings,
+            clock=clock,
+            legacy_conflict=self._queue_legacy_conflict,
+            job_registered=self._queue_job_registered,
+        )
+
+    @staticmethod
+    def _queue_job_registered(connection: sqlite3.Connection, job_id: str) -> bool:
+        return (
+            connection.execute("SELECT 1 FROM correction_jobs WHERE job_id=?", (job_id,)).fetchone()
+            is not None
+        )
+
+    @staticmethod
+    def _queue_legacy_conflict(
+        connection: sqlite3.Connection, job_id: str, actor: str, key: str, _now: datetime
+    ) -> bool:
+        key_hash = hashlib.sha256(key.encode()).hexdigest()
+        return (
+            connection.execute(
+                "SELECT 1 FROM correction_jobs WHERE job_id=? "
+                "OR (idempotency_key_sha256=? AND actor_id=?)",
+                (job_id, key_hash, actor),
+            ).fetchone()
+            is not None
+        )
 
     def get_job(self, job_id: str) -> DurableCorrectionJob | None:
         _validate_identifier(job_id, "job_id")
@@ -1795,9 +1905,11 @@ class CorrectionJobStore:
             raise
 
     def finalize_submission(
-        self, submitted: DurableCorrectionJob, *, idempotency_key: str
+        self, submitted: DurableCorrectionJob, *, idempotency_key: str, from_queue: bool = False
     ) -> DurableCorrectionJob:
-        """Queue a fully stored submission or return the same job after another caller queued it."""
+        """Queue a fully stored submission or return the same job after another caller queued it.
+
+        ``from_queue``: the job was created with a queue claim, so its key is actor-scoped."""
 
         _validate_identifier(submitted.job_id, "job_id")
         _validate_sha256(submitted.etag, "expected_etag")
@@ -1805,11 +1917,16 @@ class CorrectionJobStore:
         if submitted.state is not CorrectionJobState.SUBMITTED:
             raise CorrectionJobConflictError("submission was not pending")
         self._require_transaction_capacity(2)
+        key_sha256 = (
+            _queued_key_sha256(submitted.actor_id, idempotency_key)
+            if from_queue
+            else hashlib.sha256(idempotency_key.encode()).hexdigest()
+        )
         return self._transition_locked(
             submitted.job_id,
             CorrectionJobState.QUEUED,
             expected_etag=submitted.etag,
-            submission=(submitted, hashlib.sha256(idempotency_key.encode()).hexdigest()),
+            submission=(submitted, key_sha256),
         )
 
     def _transition_locked(
@@ -4189,8 +4306,12 @@ class CorrectionJobStore:
         self,
         *,
         automatic_settler: Callable[[DurableCorrectionJob], DurableCorrectionJob] | None = None,
+        not_begun: frozenset[str] = frozenset(),
     ) -> tuple[DurableCorrectionJob, ...]:
         """Fail closed after restart when provider dispatch may have occurred.
+
+        ``not_begun`` names jobs whose inputs the waiting queue still holds: no work of theirs
+        ran, the queue starts them again, so they are not touched here.
 
         An automatic job never rests in ``needs_review``: ``automatic_settler`` (the
         runtime's ranking exit) returns it as ``completed_unverified`` with its best
@@ -4226,7 +4347,7 @@ class CorrectionJobStore:
             raise CorrectionJobLimitError("interrupted correction recovery exceeds its bound")
         for row in rows:
             job = self.get_job(str(row[0]))
-            if job is None:
+            if job is None or job.job_id in not_begun:
                 continue
             try:
                 if self.placement_for_child(job.job_id) is not None:
@@ -5038,6 +5159,7 @@ class CorrectionJobStore:
             self._PRE_PLACEMENT_SCHEMA_VERSION,
             self._PRE_HANDOFF_SCHEMA_VERSION,
             self._PRE_POLICY_SCHEMA_VERSION,
+            self._PRE_QUEUE_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         )
         if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
@@ -5046,6 +5168,7 @@ class CorrectionJobStore:
             self._PRE_PLACEMENT_SCHEMA_VERSION,
             self._PRE_HANDOFF_SCHEMA_VERSION,
             self._PRE_POLICY_SCHEMA_VERSION,
+            self._PRE_QUEUE_SCHEMA_VERSION,
             self._SCHEMA_VERSION,
         ):
             token_table = connection.execute(
@@ -5372,6 +5495,7 @@ class CorrectionJobStore:
                         self._PRE_PLACEMENT_SCHEMA_VERSION,
                         self._PRE_HANDOFF_SCHEMA_VERSION,
                         self._PRE_POLICY_SCHEMA_VERSION,
+                        self._PRE_QUEUE_SCHEMA_VERSION,
                         self._SCHEMA_VERSION,
                     )
                     and isinstance(rows[0][1], str)
@@ -5390,6 +5514,7 @@ class CorrectionJobStore:
                         self._PRE_PLACEMENT_SCHEMA_VERSION,
                         self._PRE_HANDOFF_SCHEMA_VERSION,
                         self._PRE_POLICY_SCHEMA_VERSION,
+                        self._PRE_QUEUE_SCHEMA_VERSION,
                     ):
                         connection.execute(
                             "UPDATE correction_store_meta SET schema_version = ?",
@@ -5397,6 +5522,7 @@ class CorrectionJobStore:
                         )
                 else:
                     raise CorrectionJobStoreError("correction database schema is incompatible")
+                initialize_queue(connection)
                 self._commit_write(connection)
             except BaseException:
                 _rollback(connection)

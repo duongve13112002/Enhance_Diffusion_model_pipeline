@@ -949,12 +949,19 @@ correction:
     max_parts: 68
     request_timeout_seconds: 120.0
     max_concurrent_jobs: 2
-    max_queue_jobs: 16
     job_timeout_seconds: 2400.0
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
     auto_reference_retention_interval_seconds: null
+    queue:
+      disk_budget_bytes: 4294967296
+      min_free_bytes: 2147483648
+      max_wait_seconds: null
+      input_read_retry_seconds: 30.0
+      scan_interval_seconds: 5.0
+      max_concurrent_uploads: 4
+      fairness: tenant_fifo
     sam_max_candidates: 32
     candidate_timeout_seconds: 900.0
     cleanup_timeout_seconds: 20.0

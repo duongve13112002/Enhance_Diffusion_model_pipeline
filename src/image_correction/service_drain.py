@@ -36,8 +36,9 @@ import contextlib
 import signal
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
+from threading import RLock
 from types import FrameType
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -170,15 +171,16 @@ class DrainParticipant:
 class DrainController:
     """The drain of one service process; one controller per listener.
 
-    ``request`` only sets attributes, so it is safe to call from a signal handler (Python runs
-    those on the main thread, which is the event loop's thread). The drain itself runs as a task
-    started by :meth:`ensure_running` (from the server tick or the ``POST /v1/drain`` handler).
+    Python runs signal handlers on the main thread. A request orders the stop with any final
+    queue transaction and updates drain state. The reentrant lock also permits a signal during
+    an HTTP request to drain. The drain task starts from the server tick or the HTTP handler.
     """
 
     def __init__(self, *, deadline_seconds: int, clock: Callable[[], float] = time.monotonic):
         if type(deadline_seconds) is not int or deadline_seconds < 0:
             raise DrainError("drain deadline must be a non-negative integer")
         self._participant: DrainParticipant | None = None
+        self._dispatch_lock = RLock()
         self.deadline_seconds = deadline_seconds
         self._clock = clock
         self._state: DrainState = "serving"
@@ -257,6 +259,12 @@ class DrainController:
     def in_flight(self) -> int:
         return len(self._requests)
 
+    @contextlib.contextmanager
+    def dispatch_fence(self) -> Iterator[None]:
+        """Order a worker's final queue write and commit with the listener's drain request."""
+        with self._dispatch_lock:
+            yield
+
     def request(self, trigger: DrainTrigger) -> None:
         """Start the drain; a second operator signal moves it to its deadline path at once.
 
@@ -265,14 +273,15 @@ class DrainController:
         signal after a ``POST /v1/drain`` pre-stop hook: only an operator signal that follows
         an earlier operator signal expedites.
         """
-        self._state = "draining" if self._state == "serving" else self._state
-        if self._trigger is None:
-            self._requested_at = self._clock()
-            self._trigger = trigger
-        if trigger in _OPERATOR_TRIGGERS:
-            if self._signalled:
-                self._expedited = True
-            self._signalled = True
+        with self._dispatch_lock:
+            self._state = "draining" if self._state == "serving" else self._state
+            if self._trigger is None:
+                self._requested_at = self._clock()
+                self._trigger = trigger
+            if trigger in _OPERATOR_TRIGGERS:
+                if self._signalled:
+                    self._expedited = True
+                self._signalled = True
 
     async def run_startup[T](self, work: Awaitable[T]) -> T:
         """Run start-up work that a stop request must be able to interrupt.

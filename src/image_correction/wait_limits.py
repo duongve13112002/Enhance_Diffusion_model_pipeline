@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import sys
 import threading
+from datetime import UTC, datetime, timedelta
 from typing import Final, overload
 
 # C ``int`` of milliseconds (SQLite busy timeout, ``poll``/``select`` on Windows).
@@ -61,6 +62,17 @@ def bounded_offset(seconds: float) -> float:
     """``seconds`` capped so that ``now + seconds`` and ``now - seconds`` cannot overflow."""
 
     return min(seconds, DATETIME_OFFSET_MAX_SECONDS)
+
+
+def utc_deadline(now: datetime, seconds: float, *, saturate: bool = False) -> datetime:
+    """Add seconds in UTC, optionally saturating at the last serializable instant."""
+    utc = now.astimezone(UTC)
+    try:
+        return utc + timedelta(seconds=seconds)
+    except OverflowError:
+        if not saturate:
+            raise
+        return datetime.max.replace(tzinfo=UTC)
 
 
 # C ``int``: ``socket.listen(backlog)`` and the SQLite ``PRAGMA busy_timeout`` argument. The pragma

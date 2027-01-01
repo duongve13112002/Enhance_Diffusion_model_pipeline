@@ -50,7 +50,6 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("config", "CorrectionServiceSettings", "max_metadata_bytes", False),
     ("config", "CorrectionServiceSettings", "max_parts", False),
     ("config", "CorrectionServiceSettings", "max_prompt_characters", False),
-    ("config", "CorrectionServiceSettings", "max_queue_jobs", False),
     ("config", "CorrectionServiceSettings", "max_request_bytes", False),
     ("config", "CorrectionServiceSettings", "max_response_bytes", False),
     ("config", "CorrectionServiceSettings", "server_backlog", False),
@@ -87,7 +86,6 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("config", "GenerationAdmissionSettings", "max_concurrent_heavy_stages", False),
     ("config", "GenerationAdmissionSettings", "max_concurrent_jobs", False),
     ("config", "GenerationAdmissionSettings", "max_prompt_characters", False),
-    ("config", "GenerationAdmissionSettings", "max_queue_jobs", False),
     ("config", "GenerationCorrectionSettings", "max_edit_rounds", False),
     # GenerationCorrectionSettings.max_extra_vlm_calls is a CallLimitOrZero (decision 476: null is
     # unlimited); test_call_limit_null and test_generation_correction_config cover it.

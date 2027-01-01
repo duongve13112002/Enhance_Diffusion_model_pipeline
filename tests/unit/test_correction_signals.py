@@ -47,14 +47,13 @@ def _app(
     runtime: Any,
     *,
     concurrent: int = 2,
-    queued: int = 1,
     ready_public: bool = False,
     drain: DrainController | None = None,
 ) -> Any:
     context = _context(ready_public=ready_public, drain=drain)
     app = create_correction_jobs_app(
         runtime=runtime,
-        limits=api_limits(concurrent=concurrent, queued=queued),
+        limits=api_limits(concurrent=concurrent),
         planning_factory=lambda submission, source_bytes: gate_invocation(
             project_tmp, submission.planning_request, source_bytes
         ),
@@ -81,7 +80,7 @@ def _client(app: Any) -> httpx.AsyncClient:
 
 
 @pytest.mark.asyncio
-async def test_admission_cap_reports_saturation_and_refusals_advise_retry(
+async def test_busy_slots_report_saturation_and_further_jobs_wait_in_line(
     project_tmp: Path,
 ) -> None:
     runtime = composed_runtime(project_tmp)
@@ -93,7 +92,7 @@ async def test_admission_cap_reports_saturation_and_refusals_advise_retry(
         raise RuntimeError("test release")
 
     runtime._requirements.coordinator.run = block  # type: ignore[method-assign]
-    app, context = _app(project_tmp, runtime, concurrent=2, queued=1)
+    app, context = _app(project_tmp, runtime, concurrent=2)
     async with (
         app.router.lifespan_context(app),
         _client(app) as client,
@@ -101,7 +100,8 @@ async def test_admission_cap_reports_saturation_and_refusals_advise_retry(
         try:
             idle = (await client.get("/ready")).json()
             assert idle["ready"] is True and idle["saturated"] is False
-            assert idle["requests_limit"] == 3 and idle["queue_limit"] == 1
+            # The real capacity: two job slots, and a line without a count limit (0).
+            assert idle["requests_limit"] == 2 and idle["queue_limit"] == 0
             assert idle["slots_total"] == 2 and idle["unit"] == "requests"
             accepted = [
                 await client.post(
@@ -112,31 +112,30 @@ async def test_admission_cap_reports_saturation_and_refusals_advise_retry(
             assert [item.status_code for item in accepted] == [202, 202, 202]
             for _ in range(100):
                 body = (await client.get("/ready")).json()
-                if body["slots_busy"] == 2:
+                if body["slots_busy"] == 2 and body["queue_depth"] == 1:
                     break
                 await asyncio.sleep(0.005)
             full = await client.get("/ready")
             body = full.json()
-            # A full cap is saturated, not unready: the router must stop sending, not restart.
+            # Busy slots are saturated, not unready: the router must not restart the service.
             assert full.status_code == 200 and body["ready"] is True
             assert body["saturated"] is True and body["requests_free"] == 0
-            assert body["requests_active"] == 3 and body["queue_depth"] == 1
+            assert body["requests_active"] == 2 and body["queue_depth"] == 1
             assert body["slots_busy"] == 2 and body["queue_free"] == 0
             assert (await client.get("/health")).json() == {"status": "live"}
             assert (await client.get("/health/live")).json() == {"status": "live"}
-            refused = await client.post(
+            fourth = await client.post(
                 "/v1/correction/jobs", files=multipart(source, "sig-4"), headers=KEY
             )
-            assert refused.status_code == 429
-            assert refused.json() == {"error": "correction_admission_full"}
-            assert refused.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
-            # Signals did not consume admission: the same three jobs are still the load.
-            assert (await client.get("/ready")).json()["requests_active"] == 3
+            assert fourth.status_code == 202 and fourth.json()["queue"]["position"] == 2
+            # The line grew; the running load did not.
+            grown = (await client.get("/ready")).json()
+            assert grown["requests_active"] == 2 and grown["queue_depth"] == 2
             info = (await client.get("/v1/service-info")).json()
             assert info["service"] == "correction"
             assert info["signals"]["replicable"] is False
             assert info["signals"]["local_stores"] == ["JobStore"]
-            assert info["signals"]["capacity"]["requests_active"] == 3
+            assert info["signals"]["capacity"]["requests_active"] == 2
         finally:
             release.set()
     assert context.replication.replicable is False
@@ -157,7 +156,7 @@ async def test_a_failed_job_returns_its_admission_and_the_next_one_is_admitted(
         raise RuntimeError("test failure")
 
     runtime._requirements.coordinator.run = block  # type: ignore[method-assign]
-    app, _context_unused = _app(project_tmp, runtime, concurrent=2, queued=0)
+    app, _context_unused = _app(project_tmp, runtime, concurrent=2)
     async with (
         app.router.lifespan_context(app),
         _client(app) as client,
@@ -168,11 +167,15 @@ async def test_a_failed_job_returns_its_admission_and_the_next_one_is_admitted(
                 for name in ("ret-0", "ret-1")
             ]
             assert [item.status_code for item in first] == [202, 202]
+            for _ in range(400):
+                if (await client.get("/ready")).json()["requests_active"] == 2:
+                    break
+                await asyncio.sleep(0.01)
             assert (await client.get("/ready")).json()["requests_active"] == 2
-            refused = await client.post(
+            waiting = await client.post(
                 "/v1/correction/jobs", files=multipart(source, "ret-2"), headers=KEY
             )
-            assert refused.status_code == 429
+            assert waiting.status_code == 202
             release.set()
             for _ in range(400):
                 if (await client.get("/ready")).json()["requests_active"] == 0:
@@ -546,7 +549,7 @@ async def test_service_info_reports_the_served_profile_digest_or_null(
     runtime = composed_runtime(project_tmp)
     app = create_correction_jobs_app(
         runtime=runtime,
-        limits=api_limits(concurrent=2, queued=1),
+        limits=api_limits(concurrent=2),
         planning_factory=lambda submission, source_bytes: gate_invocation(
             project_tmp, submission.planning_request, source_bytes
         ),

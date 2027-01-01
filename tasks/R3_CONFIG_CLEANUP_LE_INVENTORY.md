@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **1123** in 137 files. Classes: protocol-bound 834, artifact-bound 140, safety-bound 149.
+Total caps: **1125** in 138 files. Classes: protocol-bound 834, artifact-bound 141, safety-bound 150.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -1142,6 +1142,8 @@ Total caps: **1123** in 137 files. Classes: protocol-bound 834, artifact-bound 1
 | 1121 | `knowledge_store_description_run.py` | `_read_dispatch` | `action` | `max_bytes=len(b'release')` | - | protocol-bound | keep | R602 |
 | 1122 | `knowledge_store_description_run.py` | `_read_reply` | `data` | `max_bytes=envelope_size + 6 * max_reply_bytes` | - | protocol-bound | keep | R603 |
 | 1123 | `knowledge_store_description_run.py` | `_read_claim` | `data` | `max_bytes=_CLAIM.size` | - | protocol-bound | keep | R604 |
+| 1124 | `config.py` | `QueueSettings` | `disk_budget_bytes` | `SQLITE_COUNT_LIMIT_MAX` | `gt=0` | artifact-bound | keep | R605 |
+| 1125 | `job_queue.py` | `DurableJobQueue._read_parts` | `-` | `max_bytes=row.spool_size` | - | safety-bound | keep | R606 |
 
 ## Reasons
 
@@ -1751,6 +1753,8 @@ Total caps: **1123** in 137 files. Classes: protocol-bound 834, artifact-bound 1
 | R602 | protocol-bound | 1 | The only journal resolution tokens are release and skip. The longest fixed token bounds the file read. |
 | R603 | protocol-bound | 1 | The journal allows the exact JSON envelope plus the configured reply budget expanded by the maximum six bytes per escaped control byte. |
 | R604 | protocol-bound | 1 | A claim is one fixed binary frame of the approval digest and original reply allowance. The reader requires that exact frame size. |
+| R605 | artifact-bound | 1 | The queue spool counter uses SQLite INTEGER. The shared bound leaves headroom for arithmetic on recorded byte counts. |
+| R606 | safety-bound | 1 | The claimed spool is read up to its recorded exact byte length. The same read checks its length and SHA-256 before any parts are used. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

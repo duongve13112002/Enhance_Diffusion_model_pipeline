@@ -23,7 +23,7 @@ import httpx
 
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
 from image_correction.correction_api import CorrectionApiLimits
-from image_correction.correction_jobs import CorrectionJobState
+from image_correction.correction_jobs import CorrectionJobState, correction_receipt_agrees
 from image_correction.correction_jobs_api import (
     CorrectionJobsApiLimits,
     CorrectionJobSubmissionEnvelope,
@@ -334,7 +334,7 @@ _RECEIPT_OPTIONAL_VALUES: dict[str, frozenset[str]] = {
 # false. The diagnostic suite never asks for one, so the parser only checks that shape.
 # ``deliverable`` (decisions 375 and 382) is checked field by field in ``_check_deliverable``.
 _RECEIPT_OPTIONAL_OBJECTS = frozenset(
-    {"partial_result", "deliverable", "licence", "licence_unreadable", "clarification"}
+    {"partial_result", "deliverable", "licence", "licence_unreadable", "clarification", "queue"}
 )
 # R-260: the planner's advisory question (wire version "1"); the vocabulary is the server's.
 _CLARIFICATION_INTERPRETATIONS = frozenset({"usable", "none"})
@@ -451,9 +451,12 @@ def parse_job_receipt(data: bytes, *, expected_job_id: str, max_bytes: int) -> J
         raise WP8LiveError("job receipt cancel flag is invalid")
     if not isinstance(etag, str) or _SHA256.fullmatch(etag) is None:
         raise WP8LiveError("job receipt ETag is invalid")
-    job_version = _bounded_int(version, 1, 2**63 - 1)
+    # Only a job of the waiting queue can have version 0; the queue block then has to agree.
+    job_version = _bounded_int(version, 0 if "queue" in value else 1, 2**63 - 1)
     if job_version is None:
         raise WP8LiveError("job receipt version is invalid")
+    if "queue" in value and not correction_receipt_agrees(value["queue"], state, job_version):
+        raise WP8LiveError("job receipt queue block contradicts its state or version")
     return JobReceipt(job_id, state, reason, candidate_index, cancel, etag, job_version)
 
 

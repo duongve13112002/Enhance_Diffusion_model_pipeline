@@ -30,7 +30,7 @@ from hypothesis import strategies as st
 from image_correction.candidate_text import CandidateTextChecker
 from image_correction.generation_entry import GENERATION_CONTRACT, _identity
 from image_correction.generation_http_client import CONTRACT as CLIENT_CONTRACT
-from image_correction.generation_jobs import GenerationJobState
+from image_correction.generation_jobs import GenerationJob, GenerationJobState
 from image_correction.generation_pipeline import (
     OPTIONAL_REQUEST_FIELDS,
     REQUEST_CONTRACT,
@@ -40,7 +40,6 @@ from image_correction.generation_pipeline import (
     GenerationSubmission,
     RequestImage,
     RequestMask,
-    ResolvedSubmission,
     submission_from_document,
 )
 from image_correction.generation_registry import (
@@ -920,13 +919,13 @@ async def test_a_v2_route_round_trip_sends_every_field_to_admission(tmp_path: Pa
         text_checker=receipt_capable_text_checker(),
     )
     seen: list[GenerationSubmission] = []
-    original = service._resolve
+    original = service.submit
 
-    def spy(submission: GenerationSubmission) -> ResolvedSubmission:
+    async def spy(*, submission: GenerationSubmission, **kwargs: Any) -> tuple[GenerationJob, bool]:
         seen.append(submission)
-        return original(submission)
+        return await original(submission=submission, **kwargs)
 
-    service._resolve = spy  # type: ignore[method-assign]
+    service.submit = spy  # type: ignore[method-assign]
     edit = {
         "size": "768x1024",
         "text_check": "lenient",
@@ -959,9 +958,8 @@ async def test_a_v2_route_round_trip_sends_every_field_to_admission(tmp_path: Pa
         text_check="lenient",
         user_references=(image(sha(IMAGE_B), label="hat"), image(sha(IMAGE_C), "image/webp")),
     )
-    # The route screens the request once before reading parts; ``submit`` resolves it again.
-    assert seen == [expected_edit, expected_edit, expected_references, expected_references]
-    assert edited.json()["request_sha256"] == original(expected_edit).sha256()
-    assert referenced.json()["request_sha256"] == original(expected_references).sha256()
+    assert seen == [expected_edit, expected_references]
+    assert edited.json()["request_sha256"] == service._resolve(expected_edit).sha256()
+    assert referenced.json()["request_sha256"] == service._resolve(expected_references).sha256()
     await service.wait_idle()
     await service.aclose()

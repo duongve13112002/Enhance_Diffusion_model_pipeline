@@ -13,9 +13,9 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, FastAPI, Request
@@ -60,6 +60,7 @@ from image_correction.image_headers import (
     read_encoded_image_header,
     require_single_frame_image,
 )
+from image_correction.job_queue import UploadLane, UploadTurn, queue_document
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.service_drain import DrainParticipant
@@ -183,8 +184,11 @@ class GenerationJobReceipt(_ApiModel):
     cancel_requested: bool
     created_at: datetime
     updated_at: datetime
-    deadline_at: datetime
+    # Null while the job waits: its working time starts when it leaves the queue.
+    deadline_at: datetime | None
     terminal_at: datetime | None
+    # ``job-queue/1``; null for a job that never went through the queue.
+    queue: dict[str, Any] | None
     record: dict[str, Any]
 
 
@@ -205,21 +209,37 @@ def _receipt(job: GenerationJob) -> GenerationJobReceipt:
         updated_at=job.updated_at,
         deadline_at=job.deadline_at,
         terminal_at=job.terminal_at,
+        queue=None if job.queue is None else queue_document(job.queue, datetime.now(UTC)),
         record=record,
     )
 
 
 class _OwnedOperations:
-    """Run mutations as owned tasks: a request timeout abandons the wait, never the work."""
+    """Run mutations as owned tasks: a request timeout abandons the wait, never the work.
+
+    Work that holds an upload's bytes carries that upload's ``turn`` until it has ended.
+    """
 
     def __init__(self, shutdown_timeout_seconds: float) -> None:
         self._shutdown_timeout_seconds = shutdown_timeout_seconds
         self._tasks: set[asyncio.Task[Any]] = set()
+        self._closing = False
 
-    async def run[T](self, awaitable: Awaitable[T], *, timeout_seconds: float) -> T:
-        task: asyncio.Task[T] = asyncio.ensure_future(awaitable)
+    async def run[T](
+        self,
+        awaitable: Coroutine[Any, Any, T],
+        *,
+        timeout_seconds: float,
+        turn: UploadTurn | None = None,
+    ) -> T:
+        if self._closing:
+            awaitable.close()
+            raise GenerationPipelineError("service_closing", 503)
+        task = asyncio.create_task(awaitable)
         self._tasks.add(task)
         task.add_done_callback(self._done)
+        if turn is not None:
+            turn.carry(task)
         done, _ = await asyncio.wait((task,), timeout=timeout_seconds)
         if not done:
             raise TimeoutError
@@ -235,6 +255,7 @@ class _OwnedOperations:
         return any(not task.done() for task in self._tasks)
 
     async def close(self) -> None:
+        self._closing = True
         pending = tuple(self._tasks)
         if not pending:
             return
@@ -451,8 +472,17 @@ def _details_response(
     return response
 
 
-def _error(status: int, code: str, limits: CorrectionJobsApiLimits, detail: str = "") -> Response:
-    body = {"error": code, "detail": detail} if detail else {"error": code}
+def _error(
+    status: int,
+    code: str,
+    limits: CorrectionJobsApiLimits,
+    detail: str = "",
+    fields: Mapping[str, str | int | None] | None = None,
+) -> Response:
+    body: dict[str, str | int | None] = {"error": code}
+    if detail:
+        body["detail"] = detail
+    body.update(fields or {})
     encoded = json.dumps(body, separators=(",", ":")).encode()
     return Response(status_code=status, content=encoded, media_type="application/json")
 
@@ -492,6 +522,8 @@ def create_generation_jobs_router(
     operations = _OwnedOperations(limits.shutdown_timeout_seconds)
     timeout = limits.request_timeout_seconds
     body_limit = limits.multipart.max_metadata_bytes
+    # Bodies held in memory at once. Status and cancel routes never pass through this lane.
+    uploads = UploadLane(service.max_concurrent_uploads)
 
     async def handled(
         request: Request, action: Callable[[str], Any], *, success: Callable[[Any], Response]
@@ -503,7 +535,7 @@ def create_generation_jobs_router(
         except CorrectionAuthenticationError as error:
             return _error(error.status_code, error.code, limits)
         except GenerationPipelineError as error:
-            return _error(error.status, error.code, limits, error.detail)
+            return _error(error.status, error.code, limits, error.detail, error.fields)
         except TimeoutError:
             return _error(408, "generation_request_timeout", limits)
         except Exception as error:
@@ -524,9 +556,14 @@ def create_generation_jobs_router(
         key = request.headers.get("idempotency-key", "")
         if _IDEMPOTENCY_KEY.fullmatch(key) is None:
             return _error(400, "idempotency_key_invalid", limits)
+        try:
+            # Before the lane, so an unauthenticated caller never takes a turn in it.
+            _authorize(authorize_request, request)
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
         created_flag: list[bool] = []
 
-        async def action(actor_id: str) -> GenerationJob:
+        async def action(actor_id: str, turn: UploadTurn) -> GenerationJob:
             images: tuple[bytes, ...] = ()
             if _content_type(request) == "multipart/form-data":
                 body, parts, media = await _multipart_body(request, limits.multipart)
@@ -542,6 +579,7 @@ def create_generation_jobs_router(
                         max_image_pixels=limits.multipart.max_image_pixels,
                     ),
                     timeout_seconds=timeout,
+                    turn=turn,
                 )
             else:
                 body = await _json_body(
@@ -554,17 +592,21 @@ def create_generation_jobs_router(
                     idempotency_key=key,
                     submission=submission,
                     images=images,
+                    turn=turn,
                 ),
                 timeout_seconds=timeout,
+                turn=turn,
             )
             created_flag.append(created)
             return job
 
-        return await handled(
-            request,
-            action,
-            success=lambda job: _receipt_response(job, 202 if created_flag[0] else 200, limits),
-        )
+        async with uploads.turn() as turn:
+            # The request timeout starts inside: a turn that comes late is never a refusal.
+            return await handled(
+                request,
+                lambda actor_id: action(actor_id, turn),
+                success=lambda job: _receipt_response(job, 202 if created_flag[0] else 200, limits),
+            )
 
     @router.get(ROUTE_PREFIX + "/{job_id}")
     async def status(job_id: str, request: Request) -> Response:
@@ -683,6 +725,7 @@ def mount_generation_routes(
     close_task: asyncio.Task[None] | None = None
 
     async def close() -> None:
+        service.stop_dispatch()
         try:
             await operations.close()
         finally:
@@ -714,6 +757,8 @@ def mount_generation_routes(
                 stops_work=_stops_work,
             )
         )
+        # Waiting jobs stay on disk for the next start; a drain only finishes started ones.
+        service.bind_dispatch_drain(drain)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
