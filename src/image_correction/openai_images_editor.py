@@ -839,7 +839,7 @@ class _OfficialImagesEditTransport:
         extension_fields: Mapping[str, ExtensionValue],
     ) -> Any:
         kwargs: dict[str, Any] = {
-            "image": list(images),
+            "image": images if isinstance(images, list) else list(images),
             "prompt": prompt,
             "model": model,
             "n": 1,
@@ -906,7 +906,7 @@ class _OfficialAsyncImagesEditTransport:
         extension_fields: Mapping[str, ExtensionValue],
     ) -> Any:
         kwargs: dict[str, Any] = {
-            "image": list(images),
+            "image": images if isinstance(images, list) else list(images),
             "prompt": prompt,
             "model": model,
             "n": 1,
@@ -2129,20 +2129,18 @@ def _fit_multipart_references(
         )
         for (name, _data, media), item in zip(reference_files, fitted, strict=True)
     ]
-    images = [source, *references]
-    return (
-        # A list marks a roster with automatic references, here as in the released plan.
-        {**wire, "images": images if isinstance(wire["images"], list) else tuple(images)},
-        tuple(item.record for item in fitted),
-    )
+    transfers = tuple(item.record for item in fitted)
+    images = wire["images"]
+    if isinstance(images, list):
+        # The gate owns this automatic roster and can clear it even when the fitting
+        # worker completes after cancellation and its result is discarded.
+        images[1:] = references
+        return wire, transfers
+    return {**wire, "images": (source, *references)}, transfers
 
 
 def _clear_released_images(wire: dict[str, Any]) -> None:
-    """Empty an automatic roster once its invocation settles, the fitted copy included.
-
-    The release gate clears only the containers it resolved, and fitting builds new ones.
-    An explicit-input plan holds a tuple and keeps its lifetime, as in the gate.
-    """
+    """Clear automatic media at send completion before recording dispatch."""
     if isinstance(wire["images"], list):
         wire["images"].clear()
 

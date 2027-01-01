@@ -796,12 +796,16 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
         )
 
 
+def _has_automatic_references(request: EditRequest) -> bool:
+    return any(
+        isinstance(reference.image, AutomaticReferenceImage) for reference in request.references
+    )
+
+
 def _unsafe_reference_logging(request: EditRequest) -> bool:
     # The installed Interactions SDK logs the complete request body in this mode.
     # Refuse automatic data before client creation and at invocation; never alter loggers.
-    return bool(os.environ.get("GOOGLE_GENAI_DEBUG")) and any(
-        isinstance(reference.image, AutomaticReferenceImage) for reference in request.references
-    )
+    return bool(os.environ.get("GOOGLE_GENAI_DEBUG")) and _has_automatic_references(request)
 
 
 def _input_blocks(
@@ -880,11 +884,11 @@ def _fit_reference_blocks(
     """Fit released reference blocks in their existing caption order."""
     positions = [index for index, block in enumerate(blocks) if block["type"] == "image"]
     reference_positions = positions[1 : 1 + len(request.references)]
-    wire = list(blocks)
+    sizing_blocks = list(blocks)
     for index in reference_positions:
         # PNG derivatives and original JPEG/WebP may differ in MIME length.
-        wire[index] = {**blocks[index], "data": "", "mime_type": "image/jpeg"}
-    room = GEMINI_INLINE_REQUEST_BYTE_LIMIT - _inline_request_size(settings, wire)
+        sizing_blocks[index] = {**blocks[index], "data": "", "mime_type": "image/jpeg"}
+    room = GEMINI_INLINE_REQUEST_BYTE_LIMIT - _inline_request_size(settings, sizing_blocks)
     if room < 0:
         raise ValueError("Gemini fixed input exceeds the inline request bound")
     if not request.references:
@@ -913,24 +917,21 @@ def _fit_reference_blocks(
         ),
         destination_pixels=settings.max_input_pixels,
     )
+    # The release gate owns both the automatic roster and its individual blocks.
+    # Fit in place so it can clear the derivative even if the worker result is discarded.
+    wire = blocks if _has_automatic_references(request) else sizing_blocks
     for index, item in zip(reference_positions, fitted, strict=True):
-        wire[index] = {
-            "type": "image",
-            "data": base64.b64encode(item.data).decode("ascii"),
-            "mime_type": item.media_type,
-        }
+        wire[index].update(
+            data=base64.b64encode(item.data).decode("ascii"), mime_type=item.media_type
+        )
     if _inline_request_size(settings, wire) > GEMINI_INLINE_REQUEST_BYTE_LIMIT:
         raise ValueError("Gemini media exceeds the inline request bound")
     return wire, tuple(item.record for item in fitted)
 
 
 def _clear_released_blocks(blocks: list[dict[str, Any]], request: EditRequest) -> None:
-    """Empty the fitted copy of an automatic roster once its invocation settles.
-
-    The release gate clears only the containers it resolved, and fitting builds new ones.
-    An explicit-input plan keeps its identity and lifetime, as in the gate.
-    """
-    if any(isinstance(item.image, AutomaticReferenceImage) for item in request.references):
+    """Clear automatic media at send completion before recording dispatch."""
+    if _has_automatic_references(request):
         for block in blocks:
             block.clear()
         blocks.clear()

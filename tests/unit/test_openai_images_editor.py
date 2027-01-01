@@ -1706,8 +1706,9 @@ async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
         timeout_seconds=0.5,
         extension_fields={},
     )
+    released_images = [image]
     await transport.edit_image(
-        images=(image,),
+        images=released_images,
         prompt="instruction-only prompt",
         mask=None,
         model="reviewed-image-edit-model",
@@ -1716,6 +1717,7 @@ async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
         timeout_seconds=0.5,
         extension_fields={"seed": 7},
     )
+    assert calls[1]["image"] is released_images
     for rejected in ({"strength": 1}, {"seed": "7"}, {"seed": True}):
         with pytest.raises(ValueError, match="extension field"):
             await transport.edit_image(
@@ -2031,8 +2033,10 @@ async def test_prompt_bound_fails_before_transport() -> None:
     assert not transport.calls
 
 
+@pytest.mark.parametrize("released", [False, True])
 def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
     monkeypatch: pytest.MonkeyPatch,
+    released: bool,
 ) -> None:
     calls: list[dict[str, Any]] = []
     instances: list[Any] = []
@@ -2066,8 +2070,9 @@ def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
         config(transport_retries=1), lambda: SECRET
     )
     image = ("000-source.png", encoded_image(), "image/png")
+    roster = [image] if released else (image,)
     transport.edit_image(
-        images=(image,),
+        images=roster,
         prompt="bounded prompt",
         mask=None,
         model="reviewed-image-edit-model",
@@ -2077,6 +2082,9 @@ def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
         extension_fields={},
     )
     transport.close()
+    assert calls[0]["image"] == [image]
+    if released:
+        assert calls[0]["image"] is roster
 
     # The configured retry count reaches the SDK's documented ``max_retries``.
     assert instances[0].arguments["max_retries"] == 1

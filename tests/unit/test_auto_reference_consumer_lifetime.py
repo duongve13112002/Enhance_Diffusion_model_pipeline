@@ -19,6 +19,8 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 import image_correction.auto_reference_access as access
+import image_correction.gemini_editor as gemini_editor
+import image_correction.openai_images_editor as openai_images_editor
 from image_correction.admitted_threads import run_admitted_thread, submit_ephemeral_cpu_work
 from image_correction.correction_jobs import AutoReferenceRevokedError, CorrectionArtifactKind
 from image_correction.gemini_call_ledger import GeminiCallLedger
@@ -421,10 +423,26 @@ def test_qwen_transport_is_the_only_plain_encoding_lifetime(tmp_path, caplog, mo
     assert retained == [[]]
 
 
+def hosted_images_reference_plan(request, image):
+    descriptor = image.descriptor
+    return (
+        PlannedEditReference(
+            reference_id=request.references[0].reference_id,
+            automatic=True,
+            original_sha256=image.blob.sha256,
+            requirement_ids=(),
+            sent_sha256=descriptor.sha256,
+            sent_width=descriptor.size.width,
+            sent_height=descriptor.size.height,
+            sent_byte_count=descriptor.byte_count,
+        ),
+    )
+
+
 @pytest.mark.parametrize("sync", [False, True])
 @pytest.mark.parametrize("fails", [False, True])
 def test_hosted_images_adapter_clears_the_fitted_automatic_roster(tmp_path, sync, fails):
-    """Decision 1217 fits a released roster into new containers; the copy must not outlive it."""
+    """An automatic reference fitted for transport must not outlive the invocation."""
     stored, _, prepared = prepared_at(tmp_path)
     image = first_image(prepared)
     request = with_reference(images.edit_request(), image)
@@ -433,17 +451,6 @@ def test_hosted_images_adapter_clears_the_fitted_automatic_roster(tmp_path, sync
         request_timeout_seconds=WAIT,
     )
     assert settings.reference_transfer is not None
-    descriptor = image.descriptor
-    row = PlannedEditReference(
-        reference_id=request.references[0].reference_id,
-        automatic=True,
-        original_sha256=image.blob.sha256,
-        requirement_ids=(),
-        sent_sha256=descriptor.sha256,
-        sent_width=descriptor.size.width,
-        sent_height=descriptor.size.height,
-        sent_byte_count=descriptor.byte_count,
-    )
     observed = []
 
     def observe(kwargs):
@@ -461,7 +468,7 @@ def test_hosted_images_adapter_clears_the_fitted_automatic_roster(tmp_path, sync
 
     failure = RuntimeError("labelled transport failure") if fails else None
     instruction = images.route_instruction(request, settings)
-    token = EDIT_REFERENCE_PLAN.set((row,))
+    token = EDIT_REFERENCE_PLAN.set(hosted_images_reference_plan(request, image))
     try:
         if sync:
             transport = SyncTransport(failure=failure)
@@ -493,6 +500,150 @@ def test_hosted_images_adapter_clears_the_fitted_automatic_roster(tmp_path, sync
         images.EditorResultStatus.FAILED if fails else images.EditorResultStatus.COMPLETED
     ), result.reason_codes
     assert transport.calls[0]["images"] == []
+
+
+@pytest.mark.parametrize("sync", [False, True], ids=["async-final-gate", "sync-material-recheck"])
+def test_hosted_images_clears_fitted_media_when_postfit_authority_is_refused(
+    tmp_path, monkeypatch, sync
+):
+    stored, _, prepared = prepared_at(tmp_path)
+    image = first_image(prepared)
+    raw = stored.built.blobs[image.blob.sha256]
+    request = with_reference(images.edit_request(), image)
+    settings = images.config(
+        capability_evidence=images.evidence(data_boundary="third_party"),
+        request_timeout_seconds=WAIT,
+    )
+    instruction = images.route_instruction(request, settings)
+    retained, observations = [], []
+    fit = openai_images_editor._fit_multipart_references
+    verify = openai_images_editor.verify_material
+
+    def record_fit(*args):
+        wire, transfers = fit(*args)
+        assert wire["images"][1][1] == raw
+        retained.append(wire["images"])
+        return wire, transfers
+
+    def refuse():
+        assert len(retained) == 1 and retained[0]
+        raise AutoReferenceRevokedError("test post-fit refusal")
+
+    def recheck(carrier):
+        if retained:
+            refuse()
+        verify(carrier)
+
+    monkeypatch.setattr(openai_images_editor, "_fit_multipart_references", record_fit)
+    monkeypatch.setattr(
+        openai_images_editor,
+        "observe_edit_dispatch",
+        lambda *args, **kwargs: observations.append(1),
+    )
+    token = EDIT_REFERENCE_PLAN.set(hosted_images_reference_plan(request, image))
+    try:
+        if sync:
+            monkeypatch.setattr(openai_images_editor, "verify_material", recheck)
+            transport = images.FakeSyncTransport()
+            adapter = OpenAIImagesEditorAdapter(
+                settings,
+                lambda: images.SECRET,
+                transport=transport,
+                prompt_token_counter=images.counter_for(settings),
+            )
+            try:
+                with pytest.raises(AutoReferenceRevokedError, match="test post-fit refusal"):
+                    prepared.use.dispatch(adapter.edit, request, instruction)
+            finally:
+                adapter.close()
+        else:
+            monkeypatch.setattr(
+                openai_images_editor, "validate_transport_release", lambda _validator: refuse()
+            )
+            transport = images.FakeTransport()
+            adapter = images.adapter(transport, settings=settings)
+
+            async def consume():
+                try:
+                    with pytest.raises(AutoReferenceRevokedError, match="test post-fit refusal"):
+                        await adapter.edit(request, instruction)
+                finally:
+                    await adapter.close()
+
+            prepared.use.dispatch(lambda: asyncio.run(consume()))
+    finally:
+        EDIT_REFERENCE_PLAN.reset(token)
+    assert transport.calls == observations == []
+    assert retained == [[]]
+
+
+@pytest.mark.parametrize("exit_path", ["destination-refusal", "worker-cancellation"])
+def test_gemini_clears_fitted_media_when_transport_does_not_start(tmp_path, monkeypatch, exit_path):
+    stored, _, prepared = prepared_at(tmp_path)
+    image = first_image(prepared)
+    encoded = base64.b64encode(stored.built.blobs[image.blob.sha256]).decode("ascii")
+    request = with_reference(gemini.edit_request(), image)
+    instruction = compile_gemini_instruction(request)
+    retained, media_blocks, observations = [], [], []
+    fitted, finish_worker = Event(), Event()
+    fit = gemini_editor._fit_reference_blocks
+
+    def record_fit(*args):
+        roster, transfers = fit(*args)
+        retained.append(roster)
+        media_blocks.extend(block for block in roster if block["type"] == "image")
+        assert any(block["data"] == encoded for block in media_blocks)
+        fitted.set()
+        if exit_path == "worker-cancellation":
+            assert finish_worker.wait(WAIT)
+        return roster, transfers
+
+    def refuse_destination():
+        assert fitted.is_set()
+        raise ValueError("test destination refusal")
+
+    monkeypatch.setattr(gemini_editor, "_fit_reference_blocks", record_fit)
+    monkeypatch.setattr(
+        gemini_editor, "observe_edit_dispatch", lambda *args, **kwargs: observations.append(1)
+    )
+    transport = gemini.FakeInteractions(gemini.interaction())
+    adapter, factory, _, _ = gemini.adapter(
+        transport,
+        ledger=GeminiCallLedger(
+            tmp_path,
+            tmp_path / ".tmp/ledger.sqlite3",
+            sqlite_policy=TEST_SQLITE_POLICY,
+            image_edit_limit=5,
+            planner_limit=6,
+            busy_timeout_ms=5_000,
+        ),
+    )
+
+    async def consume():
+        if exit_path == "destination-refusal":
+            result = await adapter.edit(
+                request, instruction, pre_dispatch_validate=refuse_destination
+            )
+            assert result.reason_codes == ("gemini_destination_revalidation_failed",)
+            return
+
+        active = asyncio.create_task(adapter.edit(request, instruction))
+        try:
+            assert await asyncio.to_thread(fitted.wait, WAIT)
+            assert active.cancel()
+            await asyncio.sleep(0)
+            assert not active.done()
+            assert any(block.get("data") == encoded for block in media_blocks)
+        finally:
+            finish_worker.set()
+        with pytest.raises(asyncio.CancelledError):
+            await active
+
+    prepared.use.dispatch(lambda: asyncio.run(consume()))
+    assert transport.calls == observations == []
+    assert retained == [[]]
+    assert media_blocks and all(block == {} for block in media_blocks)
+    assert all(client.closed and client.aio.closed for client in factory.clients)
 
 
 @pytest.mark.parametrize("outcome", ["success", "error", "cancel"])
