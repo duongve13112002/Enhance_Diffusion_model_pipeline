@@ -27,11 +27,11 @@ During the first durable-service E2E run, the first `POST /v1/segment` returned 
 
 ## User decision (2026-09-24)
 
-Option A is selected: a separately configured worker startup deadline (`segmentation.worker_startup_timeout_seconds`) in addition to the inference deadline, with a worker `ready` frame, a distinct `startup_timed_out` result and client/support timeouts that cover startup plus inference. Design and tests are WP5 of the [R2 task](../../tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md).
+Option A is selected: a separately configured worker startup deadline (`segmentation.worker_startup_timeout_seconds`) in addition to the inference deadline, with a worker `ready` frame, a distinct `startup_timed_out` result and client/support timeouts that cover startup plus inference. Design and tests are WP5 of the [R2 task](../../tasks/archive/closed-20261231/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md).
 
 ## Implementation (R2 WP5, 2026-09-25)
 
-Option A is implemented for SAM and for every managed editor route ([task record](../../tasks/R2_WP5_STARTUP_DEADLINES_TASK.md)). The worker sends `ready` after import, load and device placement. The parent bounds spawn-to-ready by `worker_startup_timeout_seconds` (180 s on the development profiles) and ready-to-result by the request deadline, and reports `startup_timed_out` separately. CPU tests cover both timeout paths, a caller deadline during startup, a result without readiness and child teardown. The WP5 live SAM smoke recorded 8.3-9.5 s startup and 1.5-2.7 s inference per generation on a warm machine, so the cold 100 s case itself was not reproduced.
+Option A is implemented for SAM and for every managed editor route ([task record](../../tasks/archive/closed-20261231/R2_WP5_STARTUP_DEADLINES_TASK.md)). The worker sends `ready` after import, load and device placement. The parent bounds spawn-to-ready by `worker_startup_timeout_seconds` (180 s on the development profiles) and ready-to-result by the request deadline, and reports `startup_timed_out` separately. CPU tests cover both timeout paths, a caller deadline during startup, a result without readiness and child teardown. The WP5 live SAM smoke recorded 8.3-9.5 s startup and 1.5-2.7 s inference per generation on a warm machine, so the cold 100 s case itself was not reproduced.
 
 ## Validation still required
 

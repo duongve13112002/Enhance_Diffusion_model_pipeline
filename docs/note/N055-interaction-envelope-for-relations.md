@@ -1,6 +1,6 @@
 # N055: Reviewed interaction envelopes across relation participants
 
-Date: 2026-10-05. Assignment: [R3 C07 design](../../tasks/R3_C07_INTERACTION_ENVELOPE_DESIGN_TASK.md), user decision 146.
+Date: 2026-10-05. Assignment: [R3 C07 design](../../tasks/archive/closed-20261231/R3_C07_INTERACTION_ENVELOPE_DESIGN_TASK.md), user decision 146.
 Source inspected: branch `r3-c07-20261005`, source base `3ca4dd933fb153496899b13bf1536d167c04fdd2`;
 design attempt 2 starts at docs-only HEAD `d94e406561fd93faf842a9452f2bc450c7ab2e6c`.
 
@@ -16,7 +16,7 @@ test file changes belong to this attempt.
 - **Code inspection:** citations below refer to this worktree's source at the above
   HEAD. The current production decision codec already uses strict JSON mode; the
   older decision-sheet codec blocker is historical, not a new finding here.
-- **Recorded live/quality observations:** [phase D rounds 2–3](../../tasks/R2_FINAL_GPU_PHASE_D_TASK.md)
+- **Recorded live/quality observations:** [phase D rounds 2–3](../../tasks/archive/closed-20261231/R2_FINAL_GPU_PHASE_D_TASK.md)
   and the C07 section of main-checkout `.tmp/wp8-operator/decision-drafts-d/DECISION_SHEET.md`.
   `tasks/STATUS.md` records the PM smoke look: both editors left the umbrella on
   the ground; SDXL changed the woman's view, coat and hat. This was explicitly
@@ -305,7 +305,7 @@ For the proposed implementation with new closure modules, budget **at least nine
 local reports**: FLUX HTTP, Qwen HTTP, five served route reports, Qwen base and
 Qwen service. The last two are certain for this design's scope-list change because
 their member `qwen21_qualification.py` changes. F4's evidence-scope report records
-this same member-byte invalidation (`tasks/R2_F4_REVIEWED_PLACEMENT_TASK.md:192`).
+this same member-byte invalidation (`tasks/archive/closed-20261231/R2_F4_REVIEWED_PLACEMENT_TASK.md:194`).
 Add the WP8-ID Qwen report if its scope moves, active capacity-one qualifications,
 and any further affected closure/settings reports identified at source freeze.
 Gemini reference evidence also needs requalification on a scope change, with

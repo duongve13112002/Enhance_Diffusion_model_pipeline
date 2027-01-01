@@ -1,6 +1,6 @@
 # Codex host hook contract (R-261)
 
-Purpose: implement project worker tool admission against Codex **rust-v0.167.0**. Use the [workflow setup and host checklist](../../tools/agent-workflow/README.md#codex-host-hooks-r-261); the [task](../../tasks/R3_CODEX_WORKER_TASK.md#t-codex-hooks) owns research evidence, audit, tests and limitations.
+Purpose: implement project worker tool admission against Codex **rust-v0.167.0**. Use the [workflow setup and host checklist](../../tools/agent-workflow/README.md#codex-host-hooks-r-261); the [task](../../tasks/archive/closed-20261231/R3_CODEX_WORKER_TASK.md#t-codex-hooks) owns research evidence, audit, tests and limitations.
 
 Primary sources, read raw before implementation:
 

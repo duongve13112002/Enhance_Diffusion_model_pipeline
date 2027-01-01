@@ -1,9 +1,10 @@
 """R3-REFVERIFY-B (decision 477): the reference refill after a verifier drop.
 
 Pre-mortem ``.tmp/pm-state/premortem-refverify-b.md`` (decision 130); the map at the end of
-``tasks/R3_REFVERIFY_B_TASK.md`` names the test of every probe. Doubles only: the retrieval
-service is the JSON double of the GEN-RETRIEVAL tests, the VLM is a scripted callable and the
-Claude client a labelled in-process fake over the real ledger. Nothing here is live evidence.
+``tasks/archive/closed-20261231/R3_REFVERIFY_B_TASK.md`` names the test of every probe. Doubles
+only: the retrieval service is the JSON double of the GEN-RETRIEVAL tests, the VLM is a scripted
+callable and the Claude client a labelled in-process fake over the real ledger. Nothing here is live
+evidence.
 
 Fail-closed invariant under test (an allowlist): an image is sent after a verifier drop only when
 it is an approved ``dropped_by_keyword_limit`` extra of the SAME keyword (code-derived ``reserve``),

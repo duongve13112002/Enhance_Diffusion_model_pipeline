@@ -54,7 +54,7 @@ def data_files(source: Path) -> list[Path]:
 
 
 def other_files(source: Path) -> list[Path]:
-    """Non-Python executable/configuration formats require a complete content-bound review."""
+    """Non-Python executable/configuration formats require a complete review."""
     # File-format identifiers are protocol syntax, never semantic word rules.
     suffixes = {
         ".sh",

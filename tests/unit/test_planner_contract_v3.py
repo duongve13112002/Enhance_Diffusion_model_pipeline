@@ -2,7 +2,8 @@
 # Exact multilingual and confusable fixture text is intentional.
 """R3 planner contract: superset binding, atomic coverage, ledger v3 and Claude repair.
 
-Pre-mortem rows (tasks/R3_PLANNER_CONTRACT_PREMORTEM_GEMINI.md) are named in the test ids.
+Pre-mortem rows (tasks/archive/closed-20261231/R3_PLANNER_CONTRACT_PREMORTEM_GEMINI.md) are named in
+the test ids.
 """
 
 from __future__ import annotations
@@ -229,7 +230,10 @@ def test_worked_examples_are_trusted(text: str, items: list[Item]) -> None:
 
 def test_worked_examples_are_not_registered_probe_prompts() -> None:
     # The examples must not be an answer key for the registered measurement prompts.
-    registered = (ROOT / "tasks").glob("*.md")
+    # Closed task records moved to the archive; the prompts are registered there.
+    archive = ROOT / "tasks" / "archive" / "closed-20261231"
+    registered = [*(ROOT / "tasks").glob("*.md"), *archive.glob("*.md")]
+    assert any(path.parent == archive for path in registered)
     for path in registered:
         if path.name.startswith("R3_PLANNER_CONTRACT"):
             continue
@@ -449,9 +453,9 @@ def test_quantity_row_uncovered_qualifier_never_reaches_trusted() -> None:
 
 
 def test_quantity_row_absorbed_into_an_entity_is_the_recorded_neg_04_residual() -> None:
-    # RESIDUAL NEG-04 (R3_PLANNER_CONTRACT_DESIGN.md): with every word inside an atomic
-    # excerpt and no word list, "Exactly three" absorbed into an entity title with no count
-    # item is trusted. The contract cannot tell a quantity from an adjective structurally;
+    # RESIDUAL NEG-04 (tasks/archive/closed-20261231/R3_PLANNER_CONTRACT_DESIGN.md): with every word
+    # inside an atomic excerpt and no word list, "Exactly three" absorbed into an entity title with
+    # no count item is trusted. The contract cannot tell a quantity from an adjective structurally;
     # the downstream observation stage and count verification are the only guard. A count
     # item changes the ledger (it adds an obligation) but not the verdict.
     absorbed: list[Item] = [

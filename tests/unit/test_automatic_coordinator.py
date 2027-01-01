@@ -3,7 +3,7 @@
 Requirements: R-070, R-072 (unverified is returned, never passed), R-074 (every former
 human gate has an automatic outcome), R-163 (ADD ends unverified), R-028/R-186 (a global
 edit auto-passes only with verified structure). Premortem rows are mapped in
-tasks/R3_AUTO_MODE_TASK.md.
+tasks/archive/closed-20261231/R3_AUTO_MODE_TASK.md.
 """
 
 from __future__ import annotations

@@ -1,6 +1,6 @@
 # N081: H200 primary-source facts (VLM, FLUX.2 Klein, Qwen-Image-2.1, runtimes, DINOv3)
 
-Copied verbatim from the unmerged `r3-h200-profile` branch (originally numbered N078 there; renumbered because N078 is taken by the generation pipeline design). Used by `tasks/R3_H200_PROFILE_TASK.md` and `configs/linux-h200.yaml`. Verification status: documentation research of 2026-10-09, not re-fetched in this task; no profile value cites it as a qualified result.
+Copied verbatim from the unmerged `r3-h200-profile` branch (originally numbered N078 there; renumbered because N078 is taken by the generation pipeline design). Used by `tasks/archive/closed-20261231/R3_H200_PROFILE_TASK.md` and `configs/linux-h200.yaml`. Verification status: documentation research of 2026-10-09, not re-fetched in this task; no profile value cites it as a qualified result.
 
 Accessed 2026-10-09. Documentation only: metadata, file listings, docs and release/source pages. No weights downloaded, nothing run, `.secrets` untouched. Labels: **[Doc]** official doc or model card, **[Meta]** Hugging Face repo metadata or file listing, **[Src]** upstream source inspected at a tag, **[Assump]** assumption or unverified. HF = `https://huggingface.co/<id>` (API: `/api/models/<id>`); revisions are the `main` head sha on the access date, not a project pin. GitHub REST was rate limited mid-task, so some release-ancestry checks are marked partial.
 

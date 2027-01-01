@@ -4,7 +4,7 @@ ID N084 (renumbered from N083, which another note holds); owner `opus-fix282-edi
 
 ## Question and purpose
 
-Decisions 278-283 change the editing pipeline: same-editor edit rounds (deployment maximum, stated per correction profile), a separate editor fallback list, multi-kind automatic ADD, delta/total/ordinal/unquantified counts read by the VLM from the original multilingual prompt, and the D4-D8 audit fixes. Which evidence decides the language coverage, the numeral cross-check, the placement call bounds and the reuse of existing pass machinery? Used by `config.py`, `add_counts.py`, `observation_audit.py`, `audit_service.py`, `automatic_placement.py`, `reference_pass_execution.py`, `edit_rounds.py` and [tasks/R3_FIX282_EDIT_TASK.md](../../tasks/R3_FIX282_EDIT_TASK.md).
+Decisions 278-283 change the editing pipeline: same-editor edit rounds (deployment maximum, stated per correction profile), a separate editor fallback list, multi-kind automatic ADD, delta/total/ordinal/unquantified counts read by the VLM from the original multilingual prompt, and the D4-D8 audit fixes. Which evidence decides the language coverage, the numeral cross-check, the placement call bounds and the reuse of existing pass machinery? Used by `config.py`, `add_counts.py`, `observation_audit.py`, `audit_service.py`, `automatic_placement.py`, `reference_pass_execution.py`, `edit_rounds.py` and [tasks/archive/closed-20261231/R3_FIX282_EDIT_TASK.md](../../tasks/archive/closed-20261231/R3_FIX282_EDIT_TASK.md).
 
 ## Sources and evidence
 

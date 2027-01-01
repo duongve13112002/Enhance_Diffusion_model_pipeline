@@ -3,7 +3,7 @@
 Evidence class: ``unit`` / ``contract``. Nothing here touches a GPU, a real credential or the
 network: ``nvidia-smi`` is a fake runner, credentials are generated dummies, ``/proc`` text is a
 format sample and the proxy peers are stdlib loopback servers (labelled doubles). Test names carry
-the pre-mortem row they close (``tasks/R3_VAST_B_TASK.md``).
+the pre-mortem row they close (``tasks/archive/closed-20261231/R3_VAST_B_TASK.md``).
 """
 
 from __future__ import annotations

@@ -4,9 +4,10 @@ Evidence class: ``unit``. The model and the processor are labelled doubles (no w
 the model double writes the token position into its hidden state, so the pooled vector reveals
 which position the backend selected; the processor double renders a visible frame and right-pads.
 The third test renders the pinned snapshot's real chat template (tokenizer files only) and skips
-when the snapshot is absent. Reviews A F-6 and B B-5 (``tasks/R3_VL_EMBED_REVIEW_B.md``, "Proposed
-test") found no CPU test for these lines; B's mutants (pooling off by one, swapped role
-instruction, dropped generation prompt) pass the whole suite without it.
+when the snapshot is absent. Reviews A F-6 and B B-5
+(``tasks/archive/closed-20261231/R3_VL_EMBED_REVIEW_B.md``, "Proposed test") found no CPU test for
+these lines; B's mutants (pooling off by one, swapped role instruction, dropped generation prompt)
+pass the whole suite without it.
 """
 
 from __future__ import annotations

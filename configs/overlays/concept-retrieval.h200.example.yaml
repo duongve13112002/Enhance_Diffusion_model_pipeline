@@ -16,7 +16,7 @@
 # and the host lease wait (60.0), so a request that meets a cold pool is answered
 # retrieval_timeout (no concepts, the job is capped, never passed) while the load finishes, and the
 # next request is served warm. After 900.0 s without a request the members unload and the next
-# request is cold again. The budget table is in tasks/R3_CONCEPT_BUDGET_TASK.md.
+# request is cold again. The budget table is in tasks/archive/closed-20261231/R3_CONCEPT_BUDGET_TASK.md.
 knowledge:
   image_vectors: null
   reference_selection: null

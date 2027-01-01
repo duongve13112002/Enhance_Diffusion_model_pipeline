@@ -1,6 +1,6 @@
 # Hardcode gate class sweep (R-261, R-255)
 
-Purpose: close single-letter, small-set, numeric-clamp and operator-script blind spots under S27. Use for scanner, Unicode fold and profile migrations. Actual verification status: [task report](../../tasks/R3_LMF_HARDCODE_GATES_TASK.md). CPU contracts and labelled doubles provide no model quality or latency evidence.
+Purpose: close single-letter, small-set, numeric-clamp and operator-script blind spots under S27. Use for scanner, Unicode fold and profile migrations. Actual verification status: [task report](../../tasks/archive/closed-20261231/R3_LMF_HARDCODE_GATES_TASK.md). CPU contracts and labelled doubles provide no model quality or latency evidence.
 
 ## Source evidence
 

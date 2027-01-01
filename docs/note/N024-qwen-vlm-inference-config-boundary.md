@@ -25,7 +25,7 @@ Independent QA exposed a second hidden-default path: direct `VisionSettings()` a
 
 ## Decision impact and tradeoffs
 
-Retain the proven non-thinking R1 choice as an explicit profile value while making supported user choices validated and forwarded. Add sampling knobs only after confirming their exact pinned server and SDK wires; external OpenAI-compatible endpoints may have different capabilities and must fail or omit unsupported fields explicitly, not claim compatibility from SDK types. Do not turn thinking on by default: the prior CUDA failure and model-card loop warning require bounded live qualification. A user decision is pending on profile-only versus per-request override scope. See [implementation notes](../../implementation-notes.md) and [task brief](../../tasks/R1_QWEN_INFERENCE_CONFIG_AUDIT_TASK.md).
+Retain the proven non-thinking R1 choice as an explicit profile value while making supported user choices validated and forwarded. Add sampling knobs only after confirming their exact pinned server and SDK wires; external OpenAI-compatible endpoints may have different capabilities and must fail or omit unsupported fields explicitly, not claim compatibility from SDK types. Do not turn thinking on by default: the prior CUDA failure and model-card loop warning require bounded live qualification. A user decision is pending on profile-only versus per-request override scope. See [implementation notes](../../implementation-notes.md) and [task brief](../../tasks/archive/closed-20261231/R1_QWEN_INFERENCE_CONFIG_AUDIT_TASK.md).
 
 ## Validation still required
 

@@ -1,4 +1,4 @@
-# R2 P7 WP8 editor-comparison profile (tasks/R2_P7_WP8_PLAN.md). Strict: every key is
+# R2 P7 WP8 editor-comparison profile (tasks/archive/closed-20261231/R2_P7_WP8_PLAN.md). Strict: every key is
 # required, no YAML anchors or aliases, no source defaults. Copy it to an ignored
 # configs/evaluation/wp8.local.yaml for a live run and replace the three route profile
 # paths with the PM's selected-B single-route runtime profiles.

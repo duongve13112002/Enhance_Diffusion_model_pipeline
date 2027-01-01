@@ -2733,7 +2733,7 @@ correction:
       # (flux2-klein-global-images-edit): it is ordered only as the primary of a
       # primary_only chain once the listener's global edit is `qualified`, serves only
       # editor-placed ADD jobs (decision 300; other jobs skip it for the next mask route),
-      # and stays unqualified until the GPU round (see tasks/R3_MASKFREE_ROUTES_TASK.md).
+      # and stays unqualified until the GPU round (see tasks/archive/closed-20261231/R3_MASKFREE_ROUTES_TASK.md).
       # Pass policy stays `unverified` (decision 291a).
       placement_mode_by_route:
         flux2-klein-global-images-edit: editor_placed

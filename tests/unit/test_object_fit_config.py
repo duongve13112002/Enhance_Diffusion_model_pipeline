@@ -114,11 +114,11 @@ PRE_BLOCK_DIGESTS = {
     # moved dev and linux-h200 alone (dev was d9cc3eac..., linux-h200 c691729c... before; proof in
     # test_auto_reference_off_golden, GAPS_1B_PREVIOUS).
     # Integration T-MERGE-VL: equals the combined golden pins again (vl-embed engine and 1A/1B
-    # leaves together; proof in test_auto_reference_off_golden and tasks/R3_VL_EMBED_TASK.md).
-    # Decision 567 (R-267): equals the current golden pins again; the three required
-    # ``generation_pipeline.admission.prompt_text_hold_*`` keys moved dev (c6a8cefd... before) and
-    # linux-h200 (117d33e4... before) alone (proof in test_auto_reference_off_golden,
-    # PROMPT_TEXT_HOLD_PREVIOUS).
+    # leaves together; proof in test_auto_reference_off_golden and
+    # tasks/archive/closed-20261231/R3_VL_EMBED_TASK.md). Decision 567 (R-267): equals the current
+    # golden pins again; the three required ``generation_pipeline.admission.prompt_text_hold_*``
+    # keys moved dev (c6a8cefd... before) and linux-h200 (117d33e4... before) alone (proof in
+    # test_auto_reference_off_golden, PROMPT_TEXT_HOLD_PREVIOUS).
     # T-FOLD-RISKS (decision 562) and T-INTEG-1106: all nine equal the current golden pins again;
     # the required ``requirement_planner.edit_fold_check`` leaf moved them alone (proof in
     # test_auto_reference_off_golden, FOLD_CHECK_PREVIOUS). The two branches pinned their own

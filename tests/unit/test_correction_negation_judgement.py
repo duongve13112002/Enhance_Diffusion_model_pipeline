@@ -5,7 +5,8 @@
 Ledgers, keyword extraction, the judgement runner, evidence models, the stage and the
 stored-reply binding are real. The VLM is ``NegationDouble``, a labelled test double that
 answers from the request payload; no test here is live inference. Pre-mortem rows
-(``tasks/R3_ADD_OPTIONS_PREMORTEM_GEMINI.md``) 2.4, 4.1, 4.2, 5.5 and 6.1 are tracked here.
+(``tasks/archive/closed-20261231/R3_ADD_OPTIONS_PREMORTEM_GEMINI.md``) 2.4, 4.1, 4.2, 5.5 and 6.1
+are tracked here.
 """
 
 from __future__ import annotations

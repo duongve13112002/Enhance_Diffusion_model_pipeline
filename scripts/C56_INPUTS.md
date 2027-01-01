@@ -95,11 +95,11 @@ context limit, replacing the obsolete permission-specific field.
 
 Shared count helpers now need explicit `CountReading` fields keyed by requirement ID. Missing
 fields stay unverifiable. Cross-owner test migrations and the expanded scanner's fresh bound
-inventory review are recorded in `tasks/R3_AUDIT_FIX_C56_TASK.md`; gates are not waived.
+inventory review are recorded in `tasks/archive/closed-20261231/R3_AUDIT_FIX_C56_TASK.md`; gates are not waived.
 The scanner covers source, scripts, tests, tools and configuration, including data documents.
 Shell, PowerShell, JavaScript and other executable/configuration formats require complete
-content-bound review units; their filenames do not exempt them from the inventory.
-An old classification without a matching source SHA-256 cannot approve changed content.
+review units; their filenames do not exempt them from the inventory. A code table is keyed by
+symbol name (decision 1230, D2), so an old row cannot approve a new, renamed or re-keyed table.
 
 The Qwen condition-size comparison forwards the selected local-editor profile's required
 boolean `reference_manifest_required`; it does not select a reference policy. That field

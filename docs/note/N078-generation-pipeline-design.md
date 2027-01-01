@@ -340,7 +340,7 @@ Not questions: R-229 (approved, decision 225). PM proposals pending user review:
 | Q-5 | 3.2 items 3-4, 3.3, 3.4, 3.6, 2 (`n`) |
 | Q-6 | 5 |
 
-Audit gaps (`tasks/PIPELINE_REQUIREMENTS_AUDIT_2026-10-09.md`): G1 retrieval in generation -> 3.2; G2 enhancer without references -> 3.3 items 1-2; G3 no ledger caller -> 3.1; G4 no product flow or acceptance -> 3.5, 3.7, 3.8; G5 single-model config -> 3.4; G6 `n`/best-of-n -> 2, 3.5; G7 dev order -> task GEN-SMALL-R164; G11 Gemini -> 3.6 (budget: the approved Gemini call budget, ARCH:120 per the audit); G12 Ideogram -> 3.4. Out of scope here, listed in 11: G8 (register fixes, PM), G9 (A4/A5 calibration), G10 (automatic ADD, R3-AUTO-ADD).
+Audit gaps (`tasks/archive/closed-20261231/PIPELINE_REQUIREMENTS_AUDIT_2026-10-09.md`): G1 retrieval in generation -> 3.2; G2 enhancer without references -> 3.3 items 1-2; G3 no ledger caller -> 3.1; G4 no product flow or acceptance -> 3.5, 3.7, 3.8; G5 single-model config -> 3.4; G6 `n`/best-of-n -> 2, 3.5; G7 dev order -> task GEN-SMALL-R164; G11 Gemini -> 3.6 (budget: the approved Gemini call budget, ARCH:120 per the audit); G12 Ideogram -> 3.4. Out of scope here, listed in 11: G8 (register fixes, PM), G9 (A4/A5 calibration), G10 (automatic ADD, R3-AUTO-ADD).
 
 ## 13. Research evidence
 
@@ -361,7 +361,7 @@ Audit gaps (`tasks/PIPELINE_REQUIREMENTS_AUDIT_2026-10-09.md`): G1 retrieval in 
 | INT `visual_verifier.py:143-206,492`, `observation_verify.py:62` | summary | verification needs SOURCE; edit-specific text | code |
 | INT `gemini_editor.py:203-221,261-265`; google-genai 2.23.0 `client.py:96` | summary | interactions request shape; text-only generation unverified | code / assumption |
 | INT `dino_server.py:262`, N065 | summary | `/v1/embeddings` usable as identity metric; uncalibrated | code / doc |
-| `tasks/REQUIREMENTS.md` R-187/188/219..229; `PIPELINE_REQUIREMENTS_AUDIT_2026-10-09.md` G1-G12 | summary | rows and gaps traced in section 12 | doc |
+| `tasks/REQUIREMENTS.md` R-187/188/219..229; `tasks/archive/closed-20261231/PIPELINE_REQUIREMENTS_AUDIT_2026-10-09.md` G1-G12 | summary | rows and gaps traced in section 12 | doc |
 
 ## 14. Handoff
 

@@ -767,18 +767,18 @@ POST_R1_DIGESTS = {
 # (D1+D2) and ``correction.global_structure`` (B1). Deleting both reproduces the common-base pin
 # (the previous digests named in these comments), deleting only ``global_structure`` the D1+D2
 # pin and deleting only ``clarification`` the B1 pin; checked for all 24 pinned keys of this suite,
-# test_call_limit_null and test_vlm_provider_neutral (tasks/R3_AUTO_GAPS_TASK.md).
-# MERGE-E1-SYNC: every merged pin also carries the E2f ``generation_pipeline.model_memory_pass``
-# block. Deleting it and all the root blocks (change-kind ceilings, ``clarification``,
-# ``global_structure``) reproduces the common-base digests above, deleting only the root blocks
-# the E2f digests (dev+bare 7d16c9cc...) and deleting only ``model_memory_pass`` the root digests
-# (dev+bare b694449e...); checked for all eight compositions (tasks/R3_FEATURES_E_TASK.md).
-# The test below deletes all of them before the POST_R1 comparison.
-# T-RETRIEVAL-UNTRUSTED (decisions 531, 532): every pin below also carries the required
-# ``generation_pipeline.retrieval.untrusted_ledger`` block. Digests before: dev+bare 10eed5ea...,
-# arm412 e46d2e0a..., base439 43a14ddc..., pc_r1 a1157646..., pc_r2 fb774f73..., local 43d43c27...,
-# linux-h200+bare 485334e3..., arm412 6b71e701...; the test deletes the block first and every
-# stripped payload still reproduces those digests and then POST_R1_DIGESTS (checked).
+# test_call_limit_null and test_vlm_provider_neutral
+# (tasks/archive/closed-20261231/R3_AUTO_GAPS_TASK.md). MERGE-E1-SYNC: every merged pin also carries
+# the E2f ``generation_pipeline.model_memory_pass`` block. Deleting it and all the root blocks
+# (change-kind ceilings, ``clarification``, ``global_structure``) reproduces the common-base digests
+# above, deleting only the root blocks the E2f digests (dev+bare 7d16c9cc...) and deleting only
+# ``model_memory_pass`` the root digests (dev+bare b694449e...); checked for all eight compositions
+# (tasks/archive/closed-20261231/R3_FEATURES_E_TASK.md). The test below deletes all of them before
+# the POST_R1 comparison. T-RETRIEVAL-UNTRUSTED (decisions 531, 532): every pin below also carries
+# the required ``generation_pipeline.retrieval.untrusted_ledger`` block. Digests before: dev+bare
+# 10eed5ea..., arm412 e46d2e0a..., base439 43a14ddc..., pc_r1 a1157646..., pc_r2 fb774f73..., local
+# 43d43c27..., linux-h200+bare 485334e3..., arm412 6b71e701...; the test deletes the block first and
+# every stripped payload still reproduces those digests and then POST_R1_DIGESTS (checked).
 # Decision 540 (T-PLANNER-EFFORT): every digest of MERGED_DIGESTS and PRE_UNTRUSTED_DIGESTS below
 # moved by the per-role Claude inference table alone; the test reverts it in the payload (see
 # ``_revert_decision_540``) right after the untrusted-ledger comparison, and every older pin still
@@ -844,7 +844,8 @@ _PRE_TRANSFER_MERGED_DIGESTS = {
     # older pin still reproduces. T-INTEG-1106: test-ui (decision 567) and fold-risks each pinned
     # their own tree, so the eight values below are recomputed on the combined tree with this
     # test's own procedure (dev+bare was 0051bbf9... without the fold leaf and f307d16f... on the
-    # fold-risks branch without the hold keys; digest table in tasks/R3_INTEG_1106_TASK.md).
+    # fold-risks branch without the hold keys; digest table in
+    # tasks/archive/closed-20261231/R3_INTEG_1106_TASK.md).
     "dev+bare": "1b4b0dcd490bfaed4e3ad8b39d56f66971de9d60fe44ddaeed42975c1de15173",
     "dev+arm412": "191e70deb2e06138f7446c43602acb48795e88bb79b7bdbffc70e70b23d7efcb",
     "dev+base439": "a8e146258aa6b07e9b5e593a392cb6b1eaf2fd7c815c6a5cb06d5bf524cef0b3",

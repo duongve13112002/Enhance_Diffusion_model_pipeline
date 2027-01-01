@@ -7,7 +7,8 @@ is omitted from dumps while false, can never be turned on by a repair, and is co
 merged-VLM equivalence check. Ledgers are hand-built stand-ins for planner replies (labelled
 doubles, never live planner evidence); the planner's own judgement of a prompt is covered by the
 unrun live probe (``scripts/probe_removal_flag.py``). English, Vietnamese and Spanish; no keyword
-table anywhere. Each pre-mortem item (tasks/R3_R259_TASK.md, section 3d) is named in its test.
+table anywhere. Each pre-mortem item (tasks/archive/closed-20261231/R3_R259_TASK.md, section 3d) is
+named in its test.
 """
 
 from __future__ import annotations

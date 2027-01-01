@@ -1,4 +1,4 @@
-"""Host-side evidence for one agy worker turn (decisions 720, 722; tasks/R3_AGY_BUILD_TASK.md).
+"""Host-side evidence for one agy worker turn (decisions 720, 722; tasks/archive/closed-20261231/R3_AGY_BUILD_TASK.md).
 
 The hook (hooks/agy_guard.py) and the host both import this module, which holds:
 

@@ -694,7 +694,8 @@ def test_fix3_an_ambiguous_absent_text_with_depends_on_still_blocks() -> None:
 def test_fix3_an_entity_inside_a_text_is_the_models_declaration_and_an_ambiguous_one_refuses() -> (
     None
 ):
-    # R3_AUDIT_FIX_A2_TASK.md:165-167, decision 630: the model declares entity and identity.
+    # tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:167-169, decision 630: the model
+    # declares entity and identity.
     prompt = "Sign reading Cafe Roma beside a Cafe Roma wall"
     items = [
         entry("Sign", "entity"),

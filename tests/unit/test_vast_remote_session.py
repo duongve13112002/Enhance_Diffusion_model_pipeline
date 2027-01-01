@@ -5,7 +5,8 @@ in-process executor that parses the exact ``cd <root> && ...`` command strings t
 and answers like the real helpers would. Service endpoints are stdlib loopback HTTP servers that
 accept only the key the fake host received through ``store-token`` stdin, so the identity,
 keyless and wrong-key checks run for real. No ssh, no network beyond loopback, no GPU, no Vast.
-Test names carry the pre-mortem row they close (``tasks/R3_VAST_B_TASK.md``).
+Test names carry the pre-mortem row they close
+(``tasks/archive/closed-20261231/R3_VAST_B_TASK.md``).
 """
 
 from __future__ import annotations

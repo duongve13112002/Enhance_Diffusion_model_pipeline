@@ -1,7 +1,7 @@
 """Antigravity (`agy`) read-only review guard: a PreToolUse/PostToolUse hook pair, its installer and the verifier.
 
 Port of the AGY-1 review guard of the peer project (commit 1189fdf, read from its patch) with the gaps of the
-pre-mortem in tasks/R3_AGY_GUARD_TASK.md closed (decision 713). Review-only: the one allowed tool is `read_file` of a
+pre-mortem in tasks/archive/closed-20261231/R3_AGY_GUARD_TASK.md closed (decision 713). Review-only: the one allowed tool is `read_file` of a
 file of a PM-built snapshot; the worker backend keeps its own guard (hooks/agy_guard.py, untouched).
 
 Facts below were measured by the peer on agy 1.5.16 on ITS host; on this project's agy build every one is `unmeasured`

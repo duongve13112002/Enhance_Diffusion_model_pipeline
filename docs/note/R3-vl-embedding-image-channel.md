@@ -12,7 +12,7 @@ Task T-VL-EMBED (decision 558; R-261, R-236, R-262, R-055, R-219, R-250, R-254).
 
 ## Deviations and limits (for the PM)
 
-- `knowledge.image_channel` is a **required** key (S23, decisions 315/457; PM ruling after the code-steps report): every committed profile states `image_channel: null` explicitly (null = off), a profile without the key is refused at load, and the dump keeps the explicit null. This moved the profile and resolved-stack digest pins; each is refreshed and listed in `tasks/R3_VL_EMBED_TASK.md`, and the older "previous" pin tables are rebuilt without that one leaf.
+- `knowledge.image_channel` is a **required** key (S23, decisions 315/457; PM ruling after the code-steps report): every committed profile states `image_channel: null` explicitly (null = off), a profile without the key is refused at load, and the dump keeps the explicit null. This moved the profile and resolved-stack digest pins; each is refreshed and listed in `tasks/archive/closed-20261231/R3_VL_EMBED_TASK.md`, and the older "previous" pin tables are rebuilt without that one leaf.
 - An external provider cannot declare the image modality in `knowledge.embedding`, so the image bounds live in `image_channel`; `image_max_soft_tokens` must equal the served value (the run identity does not echo it) and is bound into the index digest.
 - The in-process managed runtime hosts `qwen3_vl_embedding` for text only (attempt 3) and refuses the image modality; the channel needs an external, server-owned, image-capable service.
 - Shared embedding modules changed, so the live-smoke and FLUX hash scopes moved (four `IMPLEMENTATION_FILES` lists gained the new modules; one depth-inventory row); the requalification belongs to the PM.
@@ -67,7 +67,7 @@ The a0 (0.6B) rule gate is 0.4228 with 4/64 confirm false accepts (upper 0.137, 
 
 `mix_family:en+fr` (confirm, n = 14; R@5 0.857 -> 0.786, 12 -> 11 queries) is one query, `vlq-0435` ("I need a picture of une tunique ao dai à cinq pans pour homme ambiance film ancien", gold `Áo ngũ thân nam`): the gold asset is rank 5 for a0 and rank 6 for a1. The dense channel ranks the gold concept first in both arms (raw 0.4904 a0, 0.6589 a1); ranks 1-4 come from the production FTS5 channel (weight 0.45), where `Hurdy-gurdy instrument` matches the single token `a`/`à` (diacritics folded by `unicode61`) and `Áo tứ thân` matches `ao dai`. Cause: lexical function-word match in the production lexical channel, a near-tie at the R@5 border; not a VL-2B embedding, tokenisation or label defect. The dense gate rejects that spurious top-1 (raw 0.2107). No fix in this change; the lexical channel has no stop-word handling.
 
-Digest pins: the value is part of the threshold set and the identity payload, so it moved 33 pins in four suites (listed in `tasks/R3_VL_EMBED_TASK.md`); the older digest tables rebuild with 0.75 put back by `tests/support/vl_binding_history.py`.
+Digest pins: the value is part of the threshold set and the identity payload, so it moved 33 pins in four suites (listed in `tasks/archive/closed-20261231/R3_VL_EMBED_TASK.md`); the older digest tables rebuild with 0.75 put back by `tests/support/vl_binding_history.py`.
 
 ## Image preprocessing parity (attempt 3)
 

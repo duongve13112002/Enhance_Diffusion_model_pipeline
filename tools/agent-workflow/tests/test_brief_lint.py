@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import string
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,7 @@ def rules(text, full=True, task=None):
     return {f.rule for f in bl.lint_message(text, full=full, footer=FOOTER, task_file_text=task)}
 
 
-@pytest.mark.parametrize("kind", bl.KINDS)
+@pytest.mark.parametrize("kind", [kind for kind in bl.KINDS if kind != bl.SHORT_KIND])
 def test_kind_contract(kind):
     text = brief(kind)
     if kind in bl.SETS_KINDS:
@@ -48,6 +49,135 @@ def test_kind_contract(kind):
             "Run preconditions: none", "Run preconditions: " + ",".join(sorted(bl.RUN_IDS))
         )
     assert rules(text) == set()
+
+
+def short(**overrides):
+    fields = {
+        "Kind": "short",
+        "Goal": "Correct the index",
+        "Finish line": "the link check passes",
+        "Scope": "docs/README.md",
+        **overrides,
+    }
+    lines = [f"{key}: {value}" for key, value in fields.items() if value is not None]
+    return "\n".join(lines) + "\n" + FOOTER
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "docs/README.md",
+        "docs/",
+        "tasks/STATUS.md, tests/unit/test_x.py",
+        "tools/agent-workflow",
+        "AGENTS.md",
+    ],
+)
+def test_the_short_form_needs_only_its_four_lines_and_the_footer(scope):
+    assert rules(short(Scope=scope)) == set()
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "src/image_correction/config.py",
+        "configs/dev.yaml",
+        "prompts/README.md",
+        "contracts/README.md",
+        "scripts/run.py",
+        "requirements.txt",
+        ".",
+        "docs/../src/image_correction",
+        "docs/ ../src",
+        "docs\\..\\src",
+        "/docs/README.md",
+        "C:docs/README.md",
+        "docsrc/config.py",
+        "Docs/README.md",
+        "docs/README.md,",
+        "docs/README.md, src/image_correction/config.py",
+        "requirements.txt and README.md",
+        "docs/\uff0e\uff0e/src/config.py",
+        "docs/.\u200b./src/config.py",
+        "docs/%2e%2e/src/config.py",
+    ],
+)
+def test_the_short_form_refuses_a_runtime_or_unclear_scope(scope):
+    assert rules(short(Scope=scope)) == {"scope"}
+
+
+@pytest.mark.parametrize("field", bl.SHORT_FIELDS)
+def test_the_short_form_refuses_a_missing_empty_or_repeated_line(field):
+    rule = field.lower().replace(" ", "-")
+    assert rules(short(**{field: None})) == {rule}
+    assert rules(short(**{field: " "})) == {rule}
+    assert rules(f"{field}: docs/other.md\n" + short()) == {rule}
+
+
+def test_the_short_form_keeps_the_footer_and_any_policy_line_it_carries():
+    assert rules(short().replace(FOOTER, "")) == {"footer"}
+    assert rules(short(Git="allowed")) == {"git"}
+    assert rules(short(Environment="{}")) == {"environment"}
+    # Only a full brief message is linted in full; a follow-up still states both lines.
+    assert rules(short(), full=False) == {"git", "environment"}
+
+
+def test_short_form_lines_stay_prose_in_every_other_brief():
+    assert rules(brief(body="Goal: one\nGoal: two\nScope: src/")) == set()
+    assert not bl.is_brief_message("[QA FEEDBACK]\nScope: src/")
+
+
+def test_the_short_form_never_replaces_the_full_form_of_a_code_brief():
+    text = short(Kind="code")
+    assert {"git", "environment", "change", "test-sets", "approach-note"} <= rules(text)
+
+
+ALLOWED_PATHS = ("docs/README.md", "docs/", "tests/unit/test_x.py", "AGENTS.md", "docs/*.md")
+PATH_CHARACTERS = set(string.ascii_letters + string.digits + "_.*/-")
+RUNTIME_PATHS = ("src/image_correction/config.py", "configs/dev.yaml", "requirements.txt")
+
+
+@pytest.mark.parametrize("runtime", RUNTIME_PATHS)
+@pytest.mark.parametrize(
+    "separator",
+    [
+        " and ",
+        " ",
+        "; ",
+        " + ",
+        " | ",
+        ", tasks/ and ",
+        "\r",
+        "\u2028",
+        "\uff0c",
+        "\u3001",
+        " (also ",
+        ":",
+    ],
+)
+def test_a_runtime_path_behind_any_separator_is_refused(separator, runtime):
+    assert "scope" in rules(short(Scope=f"docs/README.md{separator}{runtime}"))
+    assert "scope" in rules(short(Scope=f"{runtime}{separator}docs/README.md"))
+
+
+@given(
+    st.sampled_from(ALLOWED_PATHS),
+    st.text(max_size=6).filter(lambda text: not set(text) <= PATH_CHARACTERS),
+    st.sampled_from(RUNTIME_PATHS),
+)
+def test_a_short_scope_holds_plain_allowed_paths_only(allowed, separator, runtime):
+    assert bl._short_scope_path(allowed)
+    assert not bl._short_scope_path(allowed + separator + runtime)
+    assert not bl._short_scope_path(runtime + separator + allowed)
+
+
+@given(st.sampled_from(ALLOWED_PATHS), st.text(alphabet="./*-_aB9", max_size=12))
+def test_an_accepted_short_scope_never_leaves_the_non_runtime_areas(allowed, tail):
+    path = allowed + tail
+    if bl._short_scope_path(path):
+        inside = any(path == a or path.startswith(a + "/") for a in bl.SHORT_SCOPE_AREAS)
+        assert inside or ("/" not in path.removesuffix("/") and path.endswith(".md"))
+        assert not {"", ".", ".."} & set(path.removesuffix("/").split("/"))
 
 
 @pytest.mark.parametrize(

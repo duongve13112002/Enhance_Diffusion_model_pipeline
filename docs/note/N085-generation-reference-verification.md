@@ -1,6 +1,6 @@
 # N085: VLM verification of retrieved generation references (R3-REF-VERIFY)
 
-Requirements: R-250 (owner), R-222, R-225, R-226, R-227, R-229, R-232, R-239, R-249 timing, R-050. Decisions 285c, 286, 454, 457, 477 (refill, provider). Task files: [tasks/R3_REFVERIFY_B_TASK.md](../../tasks/R3_REFVERIFY_B_TASK.md) and [tasks/R3_REF_VERIFY_TASK.md](../../tasks/R3_REF_VERIFY_TASK.md).
+Requirements: R-250 (owner), R-222, R-225, R-226, R-227, R-229, R-232, R-239, R-249 timing, R-050. Decisions 285c, 286, 454, 457, 477 (refill, provider). Task files: [tasks/archive/closed-20261231/R3_REFVERIFY_B_TASK.md](../../tasks/archive/closed-20261231/R3_REFVERIFY_B_TASK.md) and [tasks/archive/closed-20261231/R3_REF_VERIFY_TASK.md](../../tasks/archive/closed-20261231/R3_REF_VERIFY_TASK.md).
 
 ## Purpose
 

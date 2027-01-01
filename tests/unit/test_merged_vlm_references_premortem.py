@@ -1,7 +1,7 @@
 """M2 pre-mortem catalogue as tracked tests (Gemini review, decision 130).
 
-Each test names the catalogue class it covers (tasks/R3_MERGED_VLM_TASK.md, "M2 pre-mortem map").
-Labelled doubles only; nothing here is live evidence of any model.
+Each test names the catalogue class it covers (tasks/archive/closed-20261231/R3_MERGED_VLM_TASK.md,
+"M2 pre-mortem map"). Labelled doubles only; nothing here is live evidence of any model.
 """
 
 from __future__ import annotations

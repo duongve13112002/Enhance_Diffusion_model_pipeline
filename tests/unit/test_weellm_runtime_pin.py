@@ -64,8 +64,9 @@ FORMER_INSTALLED_WEELLM_PINS = (
     SUPERSEDED_WEELLM_COMMITS[1],
     R2_WEELLM_COMMIT,
 )
-# Test-only mirror of the triton builds chosen in tasks/R3_WEELLM_PIN_BUMP_TASK.md
-# (research row 4b): the 3.8.0 release that torch==2.14.0 requires on Linux.
+# Test-only mirror of the triton builds chosen in
+# tasks/archive/closed-20261231/R3_WEELLM_PIN_BUMP_TASK.md (research row 4b): the 3.8.0 release that
+# torch==2.14.0 requires on Linux.
 APPROVED_TRITON_WINDOWS = "3.8.0.post29"
 APPROVED_TRITON_LINUX = "3.8.0"
 # The exact keywords each pinned loader passes to ``WeeImageToImagePipeline.from_pretrained``

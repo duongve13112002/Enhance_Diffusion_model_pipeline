@@ -112,7 +112,8 @@ _ALL_GROUPS: Final[frozenset[ArtifactGroup]] = frozenset({"sam3", "editor_local"
 _NONE: Final[frozenset[ArtifactGroup]] = frozenset()
 
 # Registry of run kinds wired this round; a kind is protocol vocabulary, its content a
-# classification of what the entry point really starts (see tasks/R3_GPU_PREFLIGHT_TASK.md).
+# classification of what the entry point really starts (see
+# tasks/archive/closed-20261231/R3_GPU_PREFLIGHT_TASK.md).
 RUN_KINDS: Final[Mapping[str, RunKindSpec]] = {
     "sam_count_dump": RunKindSpec(
         True, frozenset({"sam3"}), ("sam_count_dump",), frozenset({"sam3"})

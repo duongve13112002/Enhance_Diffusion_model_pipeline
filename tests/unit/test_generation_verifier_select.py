@@ -1,9 +1,10 @@
 """R3-GEN-VERIFIER-SELECT: the generation verifier is a profile choice (decisions 315, 412-439).
 
-Attack catalogue A1-A18 of ``tasks/R3_GEN_VERIFIER_SELECT_TASK.md`` (decision 130). CPU only: the
-Claude Messages client is the labelled in-process ``ScriptedClaude`` double, the Qwen transport the
-labelled ``ScriptedTransport``, the ledger is the real SQLite ledger under the test's project
-directory and ``no_network`` fails any test that opens a socket. Nothing here is live evidence.
+Attack catalogue A1-A18 of ``tasks/archive/closed-20261231/R3_GEN_VERIFIER_SELECT_TASK.md``
+(decision 130). CPU only: the Claude Messages client is the labelled in-process ``ScriptedClaude``
+double, the Qwen transport the labelled ``ScriptedTransport``, the ledger is the real SQLite ledger
+under the test's project directory and ``no_network`` fails any test that opens a socket. Nothing
+here is live evidence.
 
 Fail-closed allowlist invariant under test: a generated candidate is verified by Claude only when
 the profile selects ``claude-api`` AND the primary arm, cloud permission, the pinned ledger window,

@@ -384,7 +384,7 @@ PM tooling only; tests in `tests/test_standing_rules.py`, `test_brief_lint.py`, 
 
 | Field | Required value or consumer |
 |---|---|
-| `Kind` | `feature`, `code`, `review`, `docs`, `scout`, `run`, or `trivial`. `feature` requires `R-IDs`. |
+| `Kind` | `feature`, `code`, `review`, `docs`, `scout`, `run`, `trivial`, or `short` (below). `feature` requires `R-IDs`. |
 | `Git` | `forbidden`. Runtime Git permissions are enforced independently by the launcher hooks. |
 | `Change` | `fix` or `other`. A fix requires `Root cause` and `Class sweep`, except for a review. |
 | `Environment` | `{"ANTHROPIC_BASE_URL":"unset"}`. Claude's child environment drops the inherited Anthropic variables. |
@@ -392,6 +392,8 @@ PM tooling only; tests in `tests/test_standing_rules.py`, `test_brief_lint.py`, 
 | `Run preconditions` | `one_job_smoke,run_approval_gate_check,gpu_preflight` for `run`. Other kinds use `none`. The run owner executes the checks. |
 | `Approach note` | Distinct approach for `code` and `feature`. Code may use `{"mode":"waived","reason":"…","read_file":"…"}`. |
 | `Task file` | Optional contained Markdown path. The full brief must carry any slice IDs declared in its table. |
+
+**Short form** (decision 1230): `Kind: short` with one `Goal`, one `Finish line` and one `Scope` line plus the canonical footer replaces every other field; `Git` and `Environment` are checked only when present. `Scope` lists comma-separated paths under `docs/`, `tasks/`, `tests/` or `tools/agent-workflow/`, or a root Markdown file. Any other path is refused and needs the full form ([template](../../tasks/AGENT_TASK_TEMPLATE.md)).
 
 Use `brief_lint.py --brief <brief.md>` for the same full check. [audit_brief.md](audit_brief.md) is a scout example.
 - **Run gate.** Before a GPU or paid run: `run_approval_gate.py record --run R --profile configs/... --approved-by "<date, user words>"` once the user approved the profile; after any later change `approve --run R --key <pointer> --to <json> --source "<date, user words>"`; before the run `check --run R --profile configs/...` (the profile is stored and compared as a root-relative path, so `/`, `\` and `./` spellings are one profile; a path outside the root is exit 2; exit 1 = refused: it lists each added, removed or changed key that is not approved). Manifests are untracked (`.tmp/pm-state/approvals/<run>.json`). It sits next to `scripts/gpu_preflight.py` and `scripts/r3_e2e/preflight_check.py`, which it does not replace.

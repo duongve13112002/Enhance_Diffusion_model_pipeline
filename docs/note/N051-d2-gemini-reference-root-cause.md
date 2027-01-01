@@ -4,7 +4,7 @@ Status: research complete, read-only. Created 2026-10-02 by a delegated research
 
 ## Question and purpose
 
-The D2 live matrix (`runs/d2-reference/matrix`, ledger 0 to 1, `passed=false`) failed at its first (baseline) call. The PM's working conclusion was "provider ordering failure, because the adapter labels every image". This note tests that conclusion, separates documented fact from inspection, observation and hypothesis, and recommends what to do with the 5 remaining budgeted calls. Used by: `tasks/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md`, `tasks/STATUS.md` (D2 live), the Gemini `reference_support` capability decision.
+The D2 live matrix (`runs/d2-reference/matrix`, ledger 0 to 1, `passed=false`) failed at its first (baseline) call. The PM's working conclusion was "provider ordering failure, because the adapter labels every image". This note tests that conclusion, separates documented fact from inspection, observation and hypothesis, and recommends what to do with the 5 remaining budgeted calls. Used by: `tasks/archive/closed-20261231/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md`, `tasks/STATUS.md` (D2 live), the Gemini `reference_support` capability decision.
 
 ## Sources and evidence
 
@@ -87,7 +87,7 @@ schema 6. This experiment never qualifies a route (`qualifies_route: false`), ev
 passes; Gemini remains at zero advertised references. Independent review and PM live
 execution remain pending. Do not repeat the four-reference baseline. See
 [the experiment runbook](../editors.md#d2-diagonal-two-experiment-decision-114) and
-[the implementation handoff](../../tasks/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md#attempt-1-two-reference-experiment).
+[the implementation handoff](../../tasks/archive/closed-20261231/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md#attempt-1-two-reference-experiment).
 
 The following options were recorded before decision 114. None is an automatic retry. At research time the matrix runner could not spend them as written: it refused a matrix restart and allowed only one diagnostic after a completed five-call matrix. The selected option now has a separate CPU revision awaiting review; the historical report remains bound to `gemini-reference-slot-interventions-v4`.
 

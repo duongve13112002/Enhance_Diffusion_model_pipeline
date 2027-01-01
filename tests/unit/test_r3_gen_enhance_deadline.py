@@ -7,7 +7,7 @@ classified as a server defect, an enhancer timeout added no cap, a stage overrun
 references, and a FIFO heavy slot queued the enhancer behind a generation. The tests cover the
 static budget validator, the supervisor and enhancer telemetry, the overrun path (original
 prompt, references kept, job capped) and the priority gate. Pre-mortem rows A1-A13 are mapped
-in tasks/R3_GEN_ENHANCE_DEADLINE_TASK.md.
+in tasks/archive/closed-20261231/R3_GEN_ENHANCE_DEADLINE_TASK.md.
 """
 
 from __future__ import annotations

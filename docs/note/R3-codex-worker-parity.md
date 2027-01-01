@@ -87,4 +87,4 @@ Codex enforces a read deny with a deny ACE on the folder. A folder whose DACL la
 
 ## Verification status
 
-Sandbox rows come from `codex sandbox` probes and one live `gpt-6-luna` turn on 2026-11-08. No review. The Python copy removal, feature list and hook port are in progress: see `tasks/R3_CODEX_WORKER_TASK.md`.
+Sandbox rows come from `codex sandbox` probes and one live `gpt-6-luna` turn on 2026-11-08. No review. The Python copy removal, feature list and hook port are in progress: see `tasks/archive/closed-20261231/R3_CODEX_WORKER_TASK.md`.

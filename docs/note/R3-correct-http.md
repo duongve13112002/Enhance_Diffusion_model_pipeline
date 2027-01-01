@@ -1,6 +1,6 @@
 # R3-CORRECT-HTTP: generate-then-correct through the HTTP service
 
-Purpose: facts behind the HTTP client of the generation-jobs API and the driver's HTTP mode (R-165, R-003, R-175, R-216). Usage: [docs/generation-pipeline.md](../generation-pipeline.md), [scripts/r3_e2e/README.md](../../scripts/r3_e2e/README.md), [task](../../tasks/R3_CORRECT_HTTP_TASK.md). Verification: code inspection and CPU tests with labelled model-backend doubles; no live GPU run.
+Purpose: facts behind the HTTP client of the generation-jobs API and the driver's HTTP mode (R-165, R-003, R-175, R-216). Usage: [docs/generation-pipeline.md](../generation-pipeline.md), [scripts/r3_e2e/README.md](../../scripts/r3_e2e/README.md), [task](../../tasks/archive/closed-20261231/R3_CORRECT_HTTP_TASK.md). Verification: code inspection and CPU tests with labelled model-backend doubles; no live GPU run.
 
 - Code inspection: `correction-serve` hosts `/v1/correction/jobs*` and `/v1/generation/jobs*` on one listener; generate-then-correct runs inside the server (`InProcessGenerationCorrector`), so a client only needs the generation routes.
 - Gap found: the corrected image had no download route (the candidate route serves generation candidates only). Added `GET /v1/generation/jobs/{id}/deliverable`, digest-checked against the job record. Superseded by R3-ALWAYS-IMAGE: every job that has an image declares a `deliverable` with a label (a 200 is not a pass), see [R3-always-image](R3-always-image.md).

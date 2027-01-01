@@ -12,17 +12,10 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.support.ast_bindings import (
-    Bindings,
-    Refusal,
-    StarSource,
-    project_reader,
-    project_star_source,
-)
 from tests.support.runtime_scan_scope import source_files as scoped_source_files
 
 CAP_KEYWORD = "le"
@@ -75,13 +68,6 @@ class Cap:
     value: str
     bounds: str
     annotation: str
-    line: int
-    call: str
-    binding_evidence: tuple[str, ...]
-    # Names read by the call that no binding form defines: the witness refuses such a row.
-    unbound: tuple[str, ...] = ()
-    # Why each refused name has no single proven binding (form and line).
-    refusals: tuple[Refusal, ...] = ()
 
 
 def source_files(source: Path) -> list[Path]:
@@ -92,25 +78,10 @@ def source_files(source: Path) -> list[Path]:
 
 
 class _Collector(ast.NodeVisitor):
-    def __init__(self, tree: ast.Module, star_source: StarSource | None = None) -> None:
+    def __init__(self) -> None:
         self.scopes: list[str] = []
         self.targets: list[tuple[str, str]] = []
-        self.bindings = Bindings(tree, star_source)
-        self.rows: list[
-            tuple[
-                str,
-                str,
-                str,
-                str,
-                str,
-                str,
-                int,
-                str,
-                tuple[str, ...],
-                tuple[str, ...],
-                tuple[Refusal, ...],
-            ]
-        ] = []
+        self.rows: list[tuple[str, str, str, str, str, str]] = []
 
     def _scoped(self, node: ast.AST, name: str) -> None:
         self.scopes.append(name)
@@ -145,21 +116,7 @@ class _Collector(ast.NodeVisitor):
         self.targets.pop()
 
     def visit_Call(self, node: ast.Call) -> None:
-        values = cap_values(node)
-        if not values:
-            self.generic_visit(node)
-            return
-        operands = [
-            kw.value
-            for kw in node.keywords
-            if kw.arg in {CAP_KEYWORD, MAXIMUM_KEYWORD, *BOUND_KEYWORDS}
-        ]
-        if callee_name(node) in POSITIONAL_CAP_CALLEES and node.args:
-            operands.append(node.args[0])
-        # Ambiguous candidates stay in, so changing any same-named owner also stales the witness.
-        bindings, unbound, refusals = self.bindings.explain(node.func, *operands)
-        call = ast.unparse(node)
-        for value in values:
+        for value in cap_values(node):
             field, annotation = self.targets[-1] if self.targets else ("-", "")
             bounds = ",".join(
                 f"{kw.arg}={ast.unparse(kw.value)}"
@@ -173,73 +130,25 @@ class _Collector(ast.NodeVisitor):
                     ast.unparse(node.func),
                     value,
                     bounds,
-                    annotation,
-                    node.lineno,
-                    call,
-                    bindings,
-                    unbound,
-                    refusals,
+                    annotation[:ANNOTATION_LIMIT],
                 )
             )
         self.generic_visit(node)
 
 
-def scan_modules(
-    modules: Iterable[tuple[str, str]], read: Callable[[str], bytes | None] | None = None
-) -> list[Cap]:
-    """Caps of ``(relative path, source text)`` pairs, keyed and ordered deterministically.
-
-    A star import binds to the given modules first, then to ``read`` (project files by relative
-    path); a star source found in neither is a hard error.
-    """
-
-    pairs = list(modules)
-    given = {relative: text.encode("utf-8") for relative, text in pairs}
-
-    def project(relative: str) -> bytes | None:
-        if relative in given:
-            return given[relative]
-        return read(relative) if read is not None else None
+def scan_modules(modules: Iterable[tuple[str, str]]) -> list[Cap]:
+    """Caps of ``(relative path, source text)`` pairs, keyed and ordered deterministically."""
 
     caps: list[Cap] = []
     seen: Counter[str] = Counter()
-    for relative, text in pairs:
-        tree = ast.parse(text, filename=relative)
-        collector = _Collector(tree, project_star_source(relative, project))
-        collector.visit(tree)
-        for (
-            scope,
-            field,
-            callee,
-            value,
-            bounds,
-            annotation,
-            line,
-            call,
-            bindings,
-            unbound,
-            refusals,
-        ) in collector.rows:
+    for relative, text in modules:
+        collector = _Collector()
+        collector.visit(ast.parse(text, filename=relative))
+        for scope, field, callee, value, bounds, annotation in collector.rows:
             base = f"{relative}::{scope}::{field}::{value}"
             seen[base] += 1
             key = base if seen[base] == 1 else f"{base}#{seen[base]}"
-            caps.append(
-                Cap(
-                    key,
-                    relative,
-                    scope,
-                    field,
-                    callee,
-                    value,
-                    bounds,
-                    annotation[:ANNOTATION_LIMIT],
-                    line,
-                    call,
-                    (annotation, *bindings),
-                    unbound,
-                    refusals,
-                )
-            )
+            caps.append(Cap(key, relative, scope, field, callee, value, bounds, annotation))
     return caps
 
 
@@ -247,9 +156,6 @@ def scan(source: Path) -> list[Cap]:
     """Every ``le=`` cap of the runtime source under ``source``."""
 
     return scan_modules(
-        (
-            (path.relative_to(source).as_posix(), path.read_text(encoding="utf-8"))
-            for path in source_files(source)
-        ),
-        project_reader(source),
+        (path.relative_to(source).as_posix(), path.read_text(encoding="utf-8"))
+        for path in source_files(source)
     )

@@ -1,7 +1,7 @@
 """R3 agy read-only review guard (hooks/agy_review_guard.py) and gemini-review.ps1 on it (decision 713).
 
 Port of the peer project's AGY-1 tests plus one tracked test per GAP row of the pre-mortem in
-tasks/R3_AGY_GUARD_TASK.md (the row id is in each test's name or comment). Unit and property tests run everywhere; path
+tasks/archive/closed-20261231/R3_AGY_GUARD_TASK.md (the row id is in each test's name or comment). Unit and property tests run everywhere; path
 forms are tested natively where the OS allows, else modelled through the flavour argument (labelled). The launcher
 tests run Windows PowerShell 5.1 against labelled TEST DOUBLES (tests/agy_review_fake.py behind a compiled stub
 `agy.exe`), never the real agy: every launcher result here is a double, not evidence about a live agy build.

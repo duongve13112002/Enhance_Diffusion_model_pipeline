@@ -1,6 +1,6 @@
 # Reference verifier, model-memory confirmers and SAM concept call by provider (T-VLM-GAPS-1B, decision 555 part 1B)
 
-Task: [R3_VLM_GAPS_1B_TASK.md](../../tasks/R3_VLM_GAPS_1B_TASK.md). Requirements R-261, R-236, R-093; decisions 309, 315, 457, 537, 555. Status: built and tested with labelled doubles; no live call, no key read, no GPU, no network. Every committed profile keeps today's behaviour (`local`, limit `null`).
+Task: [R3_VLM_GAPS_1B_TASK.md](../../tasks/archive/closed-20261231/R3_VLM_GAPS_1B_TASK.md). Requirements R-261, R-236, R-093; decisions 309, 315, 457, 537, 555. Status: built and tested with labelled doubles; no live call, no key read, no GPU, no network. Every committed profile keeps today's behaviour (`local`, limit `null`).
 
 ## What changed
 

@@ -21,7 +21,7 @@ At the original finding: source inspection and independent QA only. At that poin
 ## 2026-10-01 scoped implementation (Attempt 1)
 
 The reviewed brief authorizes a TLS/key-aware qualifier; see
-[R2_B3_TLS_QUALIFIER_TASK.md](../../tasks/R2_B3_TLS_QUALIFIER_TASK.md).
+[R2_B3_TLS_QUALIFIER_TASK.md](../../tasks/archive/closed-20261231/R2_B3_TLS_QUALIFIER_TASK.md).
 The candidate keeps the existing configuration identity for other evidence, while served
 reports alone use images_edit_loopback_security_v1 with separate producer/consumer records.
 The record binds mode, service ID, normalized loopback HTTPS endpoint, sorted DER CA

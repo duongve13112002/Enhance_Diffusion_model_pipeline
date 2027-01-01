@@ -1,6 +1,6 @@
 # R3-GEN-SIZE-REF: the generation output size follows the first sent reference
 
-Status: implemented and CPU-tested with labelled doubles (2026-10-23), fix rounds 1 and 2 applied. Not run: any GPU or live FLUX/Gemini call, FLUX 05-07g requalification, `scripts/check_evidence_composition.py`, Windows CI. Requirements: R-260, R-261 (T8), R-249, R-225, R-242, R-248, R-265; decisions 467, 470, 472. Task: [R3_GEN_SIZE_REF_TASK](../../tasks/R3_GEN_SIZE_REF_TASK.md).
+Status: implemented and CPU-tested with labelled doubles (2026-10-23), fix rounds 1 and 2 applied. Not run: any GPU or live FLUX/Gemini call, FLUX 05-07g requalification, `scripts/check_evidence_composition.py`, Windows CI. Requirements: R-260, R-261 (T8), R-249, R-225, R-242, R-248, R-265; decisions 467, 470, 472. Task: [R3_GEN_SIZE_REF_TASK](../../tasks/archive/closed-20261231/R3_GEN_SIZE_REF_TASK.md).
 
 ## Behaviour
 - A job whose request names neither `size` nor `aspect_ratio`, under `generation_pipeline.output_size.policy: first_reference`, takes the aspect of the first reference the generator receives. The aspect is read from the oriented original (header only, no decode), never from the downscaled send copy. The decision runs after retrieval, verification, the R-225 trim and the send plan (`_decide_output_size`), so a reference that is dropped never sets the size.

@@ -2,7 +2,7 @@
 
 - **Status:** code inspection on 2026-09-25 by the PM (agent work under user delegation). No runtime change, no live call. The user decided every open question the same day (see "User decisions").
 - **Implementation status:** R2 WP7 (2026-09-25, uncommitted, independent QA pending) implemented the decisions: required `data_boundary`, one `route_uses_cloud_boundary` helper at the three sites, `OpenAIImagesCorrectionRouteExecutor`, the `seed` extension allowlist and `mask_encoding`. Its QA follow-up added decision 6 (third-party evaluation-only invariant) and the live-qualification rule for self-hosted production routes. Findings 1 and 2 describe the code before WP7. Evidence is `unit`/`mock_contract` only; live qualification is `not_run`.
-- **Used by:** R2 WP7 ([task](../../tasks/R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md)), later WP12.
+- **Used by:** R2 WP7 ([task](../../tasks/archive/closed-20261231/R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md)), later WP12.
 
 ## Question
 

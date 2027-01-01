@@ -1,10 +1,9 @@
 """Syntactic candidates across runtime, operator, test, tool and configuration areas.
 
 Single decision/name/ordinary string collections, literal mappings, regex API calls and complete
-JSON/YAML documents require content-bound review. A code table is bound to its own statement
-(``statement_digest``: the table plus the statement that holds it, without positions), so a row
-survives edits elsewhere in the file and moves with its statement, while a changed statement needs
-a new review. A whole data or format document is its own statement and is bound whole.
+JSON/YAML documents are candidates. A code table is keyed by its file, enclosing scope, symbol
+name, kind and ids, never by a line or a source digest (decision 1230, D2): a row survives edits
+elsewhere in the file and moves with its symbol, while a new, renamed or re-keyed table has no row.
 The scanner inventories syntax; it cannot prove semantic compliance or independent review.
 Nonliteral dynamic tables still need the manual class sweep required by R-261.
 
@@ -16,7 +15,6 @@ Decision 660: only decision-id and provider/model tables under ``image_correctio
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import re
 from collections import Counter
@@ -38,7 +36,7 @@ ACTIONS = {
     "safety-bound": ("keep",),
     "defect-pending": ("remove",),
 }
-ROW_FIELDS = ("key", "class", "action", "owner", "reason", "source_sha256")
+ROW_FIELDS = ("key", "class", "action", "owner", "reason")
 MIN_REASON_LENGTH = 60
 KIND_DECISION_TABLE = "decision-table"
 KIND_DECISION_SET = "decision-set"
@@ -74,7 +72,6 @@ class Table:
     kind: str
     keys: str
     line: int = 0
-    source_sha256: str = ""
 
 
 def load(path: Path = INVENTORY_PATH) -> dict[str, Any]:
@@ -100,41 +97,54 @@ def _strings(nodes: Iterable[ast.expr | None]) -> list[str]:
     return [n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
-def statement_digest(table: ast.AST, statement: ast.AST | None) -> str:
-    """Digest of one table and the statement that holds it, never of the file or a line.
+def _id(node: ast.expr) -> str:
+    """One table entry for a key: a string by value, a call by its name, the rest by its source."""
 
-    Position attributes stay out of ``ast.dump``, so an edit elsewhere in the file moves nothing.
-    A simple statement is bound whole (its target name and operators included); a compound one
-    (``if``, ``for``, ``def``) is bound by its header, without the nested statement bodies, which
-    their own tables bind. A changed table or a changed holding statement changes the digest.
-    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Call):
+        return f"{ast.unparse(node.func)}(...)"
+    return ast.unparse(node)
 
-    parts = [ast.dump(table)]
-    if statement is not None:
-        parts.append(type(statement).__name__)
-        for name in statement._fields:
-            value = getattr(statement, name, None)
-            items = value if isinstance(value, list) else [value]
-            for item in items:
-                if isinstance(item, ast.stmt | ast.excepthandler | ast.match_case):
-                    continue  # a nested body binds through its own tables
-                parts.append(f"{name}={ast.dump(item) if isinstance(item, ast.AST) else item!r}")
-    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+def _ids(nodes: Iterable[ast.expr]) -> str:
+    return ",".join(_id(node) for node in nodes)
+
+
+def _dict_ids(node: ast.Dict) -> str:
+    """The keys of a dict; an unpacked mapping counts as an entry with its own name."""
+
+    return ",".join(
+        f"**{ast.unparse(value)}" if key is None else _id(key)
+        for key, value in zip(node.keys, node.values, strict=True)
+    )
+
+
+def _symbol(statement: ast.stmt | None) -> str:
+    """The name an assignment binds, or an empty string for any other statement."""
+
+    if isinstance(statement, ast.Assign):
+        return ",".join(ast.unparse(target) for target in statement.targets)
+    if isinstance(statement, ast.AnnAssign | ast.AugAssign):
+        return ast.unparse(statement.target)
+    return ""
 
 
 class _Collector:
     def __init__(self, decision_key: re.Pattern[str], name_key: re.Pattern[str]) -> None:
         self.decision_key = decision_key
         self.name_key = name_key
-        self.rows: list[tuple[str, str, str, int, str]] = []
+        self.rows: list[tuple[str, str, str, int]] = []
         self.claimed: set[int] = set()
         self.regex_modules = {"re"}
         self.regex_functions: set[str] = set()
         self.statement: ast.stmt | None = None
 
     def add(self, scope: str, kind: str, keys: str, node: ast.AST) -> None:
-        line = getattr(node, "lineno", 1)
-        self.rows.append((scope, kind, keys, line, statement_digest(node, self.statement)))
+        named = ".".join(part for part in (scope, _symbol(self.statement)) if part)
+        # A gate key lists every entry: one added to a reviewed table must change its key.
+        listed = keys if kind in GATE_KINDS else keys[:KEY_PREVIEW]
+        self.rows.append((named, kind, listed, getattr(node, "lineno", 1)))
 
     def walk(self, node: ast.AST, scopes: tuple[str, ...], in_function: bool) -> None:
         outer = self.statement
@@ -186,7 +196,7 @@ class _Collector:
                     if child.args
                     else next(k.value for k in child.keywords if k.arg == "pattern")
                 )
-                self.add(".".join(scopes), KIND_REGEX, ast.unparse(pattern)[:KEY_PREVIEW], child)
+                self.add(".".join(scopes), KIND_REGEX, ast.unparse(pattern), child)
             self.walk(child, scopes, in_function)
 
     def _comprehension(
@@ -200,21 +210,19 @@ class _Collector:
             source = generator.iter
             if not isinstance(source, ast.Set | ast.Tuple | ast.List):
                 continue
-            ids = [k for k in _strings(source.elts) if self.decision_key.fullmatch(k)]
-            if ids:
+            ids = _strings(source.elts)
+            if any(self.decision_key.fullmatch(value) for value in ids):
                 self.claimed.add(id(source))
-                self.add(".".join(scopes), KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW], source)
+                self.add(".".join(scopes), KIND_DECISION_SET, _ids(source.elts), source)
 
     def _dict(self, node: ast.Dict, scopes: tuple[str, ...], in_function: bool) -> None:
         keys = _strings(node.keys)
         scope = ".".join(scopes)
-        decisions = [k for k in keys if self.decision_key.fullmatch(k)]
-        if decisions:
-            self.add(scope, KIND_DECISION_TABLE, ",".join(decisions)[:KEY_PREVIEW], node)
+        if any(self.decision_key.fullmatch(key) for key in keys):
+            self.add(scope, KIND_DECISION_TABLE, _dict_ids(node), node)
             return
-        names = [k for k in keys if self.name_key.fullmatch(k)]
-        if names and not in_function:
-            self.add(scope, KIND_NAME_TABLE, ",".join(names)[:KEY_PREVIEW], node)
+        if any(self.name_key.fullmatch(key) for key in keys) and not in_function:
+            self.add(scope, KIND_NAME_TABLE, _dict_ids(node), node)
         elif keys and (
             not in_function
             or all(
@@ -222,32 +230,27 @@ class _Collector:
                 for value in node.values
             )
         ):
-            self.add(scope, KIND_STRING_TABLE, ",".join(keys)[:KEY_PREVIEW], node)
+            self.add(scope, KIND_STRING_TABLE, ",".join(keys), node)
 
     def _sequence(self, node: ast.Set | ast.Tuple | ast.List, scopes: tuple[str, ...]) -> None:
         if id(node) in self.claimed:
             return
         scope = ".".join(scopes)
-        ids = [k for k in _strings(node.elts) if self.decision_key.fullmatch(k)]
-        if ids:
-            self.add(scope, KIND_DECISION_SET, ",".join(ids)[:KEY_PREVIEW], node)
-        else:
-            values = _strings(node.elts)
-            names = [value for value in values if self.name_key.fullmatch(value)]
-            if names:
-                self.add(scope, KIND_NAME_SET, ",".join(names)[:KEY_PREVIEW], node)
-            elif values:
-                self.add(scope, KIND_STRING_SET, ",".join(values)[:KEY_PREVIEW], node)
+        values = _strings(node.elts)
+        if any(self.decision_key.fullmatch(value) for value in values):
+            self.add(scope, KIND_DECISION_SET, _ids(node.elts), node)
+        elif any(self.name_key.fullmatch(value) for value in values):
+            self.add(scope, KIND_NAME_SET, _ids(node.elts), node)
+        elif values:
+            self.add(scope, KIND_STRING_SET, ",".join(values), node)
         # A table written as pairs, ``(("412", grants), ("429", grants))``, feeds ``dict(...)``.
-        pairs = [
-            first
+        firsts = [
+            pair.elts[0] if isinstance(pair, ast.Tuple | ast.List) and pair.elts else pair
             for pair in node.elts
-            if isinstance(pair, ast.Tuple | ast.List) and pair.elts
-            for first in _strings(pair.elts[:1])
-            if self.decision_key.fullmatch(first)
         ]
-        if pairs:
-            self.add(scope, KIND_DECISION_PAIRS, ",".join(pairs)[:KEY_PREVIEW], node)
+        in_pairs = [first for first, pair in zip(firsts, node.elts, strict=True) if first != pair]
+        if any(self.decision_key.fullmatch(first) for first in _strings(in_pairs)):
+            self.add(scope, KIND_DECISION_PAIRS, _ids(firsts), node)
 
 
 def scan_modules(
@@ -275,7 +278,7 @@ def scan_modules(
             )
             continue
         collector.walk(tree, (), False)
-        for scope, kind, keys, line, digest in collector.rows:
+        for scope, kind, keys, line in collector.rows:
             base = f"{relative}::{scope or '<module>'}::{kind}::{keys}"
             seen[base] += 1
             key = base if seen[base] == 1 else f"{base}#{seen[base]}"
@@ -287,7 +290,6 @@ def scan_modules(
                     kind,
                     keys,
                     line,
-                    digest,
                 )
             )
     return tables
@@ -316,7 +318,6 @@ def scan(source: Path, patterns: Mapping[str, str]) -> list[Table]:
                 "format-review",
                 path.suffix,
                 1,
-                hashlib.sha256(path.read_bytes()).hexdigest(),
             )
         )
     return found
@@ -327,32 +328,6 @@ def scan_data(filename: str, text: str) -> list[Table]:
     import yaml
 
     rows: list[Table] = []
-    digest_text = text
-    try:
-        document_value = json.loads(text, object_pairs_hook=_unique_pairs)
-        if (
-            isinstance(document_value, dict)
-            and document_value.get("schema") == SCHEMA
-            and set(document_value)
-            == {"schema", "purpose", "patterns", "defect_pending_ceiling", "rows"}
-            and isinstance(document_value["rows"], list)
-            and all(
-                isinstance(row, dict) and set(row) <= set(ROW_FIELDS)
-                for row in document_value["rows"]
-            )
-        ):
-            # The review-registry wire format excludes only its binding metadata from its
-            # digest, avoiding a self-hash cycle. Policy, classification and reasons are bound.
-            document_value["rows"] = [
-                {key: value for key, value in row.items() if key != "source_sha256"}
-                for row in document_value["rows"]
-            ]
-            digest_text = json.dumps(
-                document_value, sort_keys=True, ensure_ascii=True, allow_nan=False
-            )
-    except (ValueError, RecursionError):
-        pass
-    digest = hashlib.sha256(digest_text.encode()).hexdigest()
     try:
         documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
     except (yaml.YAMLError, RecursionError):
@@ -400,7 +375,6 @@ def scan_data(filename: str, text: str) -> list[Table]:
                         kind,
                         keys,
                         node.start_mark.line + 1,
-                        digest,
                     )
                 )
             children = (
@@ -483,8 +457,6 @@ def compare(
         str(row["key"])
         for row in rows
         if str(row["key"]) in current
-        and len(current[str(row["key"])].source_sha256) == 64
-        and row.get("source_sha256") == current[str(row["key"])].source_sha256
         and current[str(row["key"])].kind
         not in {"source-parse-error", "data-parse-error", "data-cycle"}
     }

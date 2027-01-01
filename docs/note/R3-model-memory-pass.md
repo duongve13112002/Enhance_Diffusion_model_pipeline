@@ -1,6 +1,6 @@
 # Model-memory pass (T-E2f)
 
-Task: [R3_FEATURES_E_TASK.md](../../tasks/R3_FEATURES_E_TASK.md) (section "T-E2f"). Requirement: no `tasks/REQUIREMENTS.md` row owns this pass (R-262 is the source-text row; `rg "model memory"` finds none), so the owner is decision 347; decisions 130, 315, 347, 352, 355 (P4), 457, 475, 514. Overlay: [model-memory-pass.example.yaml](../../configs/overlays/model-memory-pass.example.yaml). Key table: [configs/README.md](../../configs/README.md). Status: built with doubles; no live call, no key read, no GPU.
+Task: [R3_FEATURES_E_TASK.md](../../tasks/archive/closed-20261231/R3_FEATURES_E_TASK.md) (section "T-E2f"). Requirement: no `tasks/REQUIREMENTS.md` row owns this pass (R-262 is the source-text row; `rg "model memory"` finds none), so the owner is decision 347; decisions 130, 315, 347, 352, 355 (P4), 457, 475, 514. Overlay: [model-memory-pass.example.yaml](../../configs/overlays/model-memory-pass.example.yaml). Key table: [configs/README.md](../../configs/README.md). Status: built with doubles; no live call, no key read, no GPU.
 
 ## What it is
 

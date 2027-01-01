@@ -54,9 +54,9 @@ from tests.support.tracked_configs import tracked_configs
 ROOT = Path(__file__).resolve().parents[2]
 GIB = 1 << 30
 MIB = 1 << 20
-# Test-only evidence values (tasks/R3_SERVICE_RESOURCES_TASK.md): the 8 GB board reported
-# 8151 MiB total, and the recorded SDXL runs reached 7,254 MiB from a <= 14 MiB baseline, so
-# at least 7,240 MiB was free.
+# Test-only evidence values (tasks/archive/closed-20261231/R3_SERVICE_RESOURCES_TASK.md): the 8 GB
+# board reported 8151 MiB total, and the recorded SDXL runs reached 7,254 MiB from a <= 14 MiB
+# baseline, so at least 7,240 MiB was free.
 BOARD_8GB_BYTES = 8151 * MIB
 RECORDED_FREE_8GB_BYTES = 7240 * MIB
 # Test-only: the H200 board total of the committed host profile (unmeasured, 141 GB).

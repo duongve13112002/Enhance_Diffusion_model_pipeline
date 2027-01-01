@@ -24,7 +24,7 @@ rather than repeating it.
   done in phases B1-B2f (2026-09-26 to 2026-09-28) and requalified for R2
   under `runs/r2-final/` (latest set `20261006-122105`).
   `configs/dev.yaml` binds those real reports; the evidence checkers pass
-  (`tasks/R2_FINAL_REPORT_DRAFT.md`, section 6). `configs/linux-h200.yaml`
+  (`tasks/archive/closed-20261231/R2_FINAL_REPORT_DRAFT.md`, section 6). `configs/linux-h200.yaml`
   has no Linux live evidence: its SDXL bindings are all-zero placeholders that
   fail closed until H200 evidence is bound.
 - **Still `not_run` or not qualified:** a real multi-host run, Linux live,
@@ -731,6 +731,6 @@ The launcher reports `owned_child_credentials_refused` only for credential/conte
   [note/N039-wp12-a2-served-images-edit-and-composite-transforms.md](note/N039-wp12-a2-served-images-edit-and-composite-transforms.md),
   [note/N040-wp12c-docker-base-image-digests.md](note/N040-wp12c-docker-base-image-digests.md)
   — the research this guide is built from.
-- [tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md](../tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md)
+- [tasks/archive/closed-20261231/R2_WP12_INDEPENDENT_SERVICES_TASK.md](../tasks/archive/closed-20261231/R2_WP12_INDEPENDENT_SERVICES_TASK.md)
   — the full WP12 phase reports, configuration audits and PM decisions
   pending user review.

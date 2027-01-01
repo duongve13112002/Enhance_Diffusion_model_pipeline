@@ -31,7 +31,7 @@ python -m image_correction qwen-bootstrap --project-root . --config configs/eval
 
 For an authorized measurement use the Qwen4 example as the `--profile` argument of the 691 runner and keep its run directory and ledger distinct. Use the same frozen cohort and thresholds. Both host verification steps and managed VLM launchers use `--verify-only`. The explicit acquisition script retains its build path.
 
-Read 2026-10-23. Task: [R3_VAST_PREP_TASK](../../tasks/R3_VAST_PREP_TASK.md). Requirements: R-261, R-169. Decisions: 204, 218, 221, 388, 400, 408, 417, 430, 459-461. Nothing here was run: no Vast call, no rental, no download, no paid call. The round waits for the user's explicit go (decision 417). Labels: **hub** = Hugging Face API read today; **kit** = `configs/vast/l40s-host.json` (N079, [runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md) is not copied); **assumption** = planning figure, not measured.
+Read 2026-10-23. Task: [R3_VAST_PREP_TASK](../../tasks/archive/closed-20261231/R3_VAST_PREP_TASK.md). Requirements: R-261, R-169. Decisions: 204, 218, 221, 388, 400, 408, 417, 430, 459-461. Nothing here was run: no Vast call, no rental, no download, no paid call. The round waits for the user's explicit go (decision 417). Labels: **hub** = Hugging Face API read today; **kit** = `configs/vast/l40s-host.json` (N079, [runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md) is not copied); **assumption** = planning figure, not measured.
 
 ## 1. Scope split (PM answer to Q1)
 
@@ -183,7 +183,7 @@ User decisions 505, 507, 508 (2026-10-28) replace the 865-minute round of 495: o
 
 Dec 21 adjustment (1041). Each scheduled flow now renders independently. The FLUX service producer stays outside the cut list. A failed shared-service write keeps the last validated file, but only a successful render with current prerequisites admits a consumer. The unfiltered manual render still checks all flows. The table excludes the unresolved 691, 835 and 926 timings. It does not certify that these additional steps will fit.
 
-Cut: serve phase, FP8 and A+ checks, SGLang / vLLM-Omni runtimes and non-GGUF fetches, 2048 requalification, the 30-job Qwen-Image and SDXL flows, the 340 and extra sets, six 290-family arms, two smokes (326 min net). Flagged non-GGUF entries (kept, not substituted): SDXL inpainting (only two unverified UNet-only third-party GGUF copies exist), the Qwen-Image text encoder (no GGUF in the pinned repo) and the VAEs. The FP8 VLM arm of decision 408 is dropped pending the user's review. The latency measurement of every flow is kept; a missed target is reported, not cut. Full tables, risks and the configuration audit: "Replan 505" in the [task file](../../tasks/R3_VAST_PREP_TASK.md).
+Cut: serve phase, FP8 and A+ checks, SGLang / vLLM-Omni runtimes and non-GGUF fetches, 2048 requalification, the 30-job Qwen-Image and SDXL flows, the 340 and extra sets, six 290-family arms, two smokes (326 min net). Flagged non-GGUF entries (kept, not substituted): SDXL inpainting (only two unverified UNet-only third-party GGUF copies exist), the Qwen-Image text encoder (no GGUF in the pinned repo) and the VAEs. The FP8 VLM arm of decision 408 is dropped pending the user's review. The latency measurement of every flow is kept; a missed target is reported, not cut. Full tables, risks and the configuration audit: "Replan 505" in the [task file](../../tasks/archive/closed-20261231/R3_VAST_PREP_TASK.md).
 
 ### 10a. Fold-check pre-step (T-FOLD-ADOPT; decisions 569, 570; added 2026-11-06, built as a procedure, not run)
 
@@ -203,7 +203,7 @@ Decision 570 allows `requirement_planner.edit_fold_check.mode: cross_check` only
 
 ## 11. Store transfer reader (decision 649)
 
-The decision-649 profiles select Claude Haiku 5.5 for index receipts and allocation reads in one named 5,000-call window. The allocation gate verifies the receipts against the profile. Preflight and job admission refuse a missing, unreadable or spent window. Preserve its ledger with the run evidence. [Decision-649 task record](../../tasks/R3_LMF_TRANSFER_STAMP_TASK.md#turn-3-2026-11-22)
+The decision-649 profiles select Claude Haiku 5.5 for index receipts and allocation reads in one named 5,000-call window. The allocation gate verifies the receipts against the profile. Preflight and job admission refuse a missing, unreadable or spent window. Preserve its ledger with the run evidence. [Decision-649 task record](../../tasks/archive/closed-20261231/R3_LMF_TRANSFER_STAMP_TASK.md#turn-3-2026-11-22)
 
 Decision 262 keeps Claude orchestration and its credential on the local machine. Hosted Vast preflight requires explicit disabled cloud policy and checks for foreign credentials before generating service keys or starting listeners.
 

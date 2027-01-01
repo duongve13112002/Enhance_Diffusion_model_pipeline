@@ -1,9 +1,9 @@
 """R3-COUNT-ROUTES slice 1 (R-256, R-073; decisions 313, 316, 317, 318, 320(4)).
 
-The pre-mortem attack catalogue (tasks/R3_COUNT_ROUTES_PREMORTEM.md) as tracked tests: the
-``count_verification`` block, the legacy-key refusal, the claim language scope (317(2)), the
-report route kind (/1 read as vlm, /2 named), the route admission of generation COUNT rows
-and the method labels.
+The pre-mortem attack catalogue (tasks/archive/closed-20261231/R3_COUNT_ROUTES_PREMORTEM.md) as
+tracked tests: the ``count_verification`` block, the legacy-key refusal, the claim language scope
+(317(2)), the report route kind (/1 read as vlm, /2 named), the route admission of generation COUNT
+rows and the method labels.
 
 Fail-closed allowlist invariant under test: a COUNT row passes automatically only when the
 configured route is not ``none``, ``use`` is ``attest`` with a load-verified passing report

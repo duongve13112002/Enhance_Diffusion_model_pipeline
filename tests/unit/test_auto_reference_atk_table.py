@@ -1,7 +1,7 @@
 """R3-A3 tracked attack table (acceptance criterion 13).
 
-Every A3-relevant pre-mortem attack (`tasks/R3_AUTO_RETRIEVAL_PREMORTEM.md`) and every
-named limit maps to the tests that pin it. This file only proves the table stays
+Every A3-relevant pre-mortem attack (`tasks/archive/closed-20261231/R3_AUTO_RETRIEVAL_PREMORTEM.md`)
+and every named limit maps to the tests that pin it. This file only proves the table stays
 honest: each named test exists, so renaming or deleting a pinning test fails here.
 """
 
@@ -249,8 +249,8 @@ ROWS.update(
 )
 
 # Attempt 7: the single release gate. Both reproduced P1 classes and every attack of the
-# Gemini pre-mortem (`tasks/R3_A3_A7_PREMORTEM_GEMINI.md`) map to tracked tests; the
-# attacks declared out of scope are listed in A7_DECLARED_BOUNDARY with their reason.
+# Gemini pre-mortem (`tasks/archive/closed-20261231/R3_A3_A7_PREMORTEM_GEMINI.md`) map to tracked
+# tests; the attacks declared out of scope are listed in A7_DECLARED_BOUNDARY with their reason.
 ROWS.update(
     {
         "A7-R2-F1": (

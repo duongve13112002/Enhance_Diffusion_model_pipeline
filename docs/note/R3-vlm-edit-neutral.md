@@ -1,6 +1,6 @@
 # Provider-neutral edit permission, window and attesting verifier (decisions 526-528)
 
-Task: [R3_VLM_EDIT_NEUTRAL_TASK.md](../../tasks/R3_VLM_EDIT_NEUTRAL_TASK.md). Requirements R-261, R-262, R-263; decisions 412, 429, 454, 457, 502, 526, 527, 528. Code: `src/image_correction/provider_windows.py`, `edit_arm_verifier.py`. Verification: CPU tests with labelled doubles only (`test_provider_windows`, `test_edit_window_profiles`, `test_edit_arm_verifier`, `test_edit_arm_binding`); no live call, key read, GPU or paid run.
+Task: [R3_VLM_EDIT_NEUTRAL_TASK.md](../../tasks/archive/closed-20261231/R3_VLM_EDIT_NEUTRAL_TASK.md). Requirements R-261, R-262, R-263; decisions 412, 429, 454, 457, 502, 526, 527, 528. Code: `src/image_correction/provider_windows.py`, `edit_arm_verifier.py`. Verification: CPU tests with labelled doubles only (`test_provider_windows`, `test_edit_window_profiles`, `test_edit_arm_verifier`, `test_edit_arm_binding`); no live call, key read, GPU or paid run.
 
 ## What changed
 
@@ -25,7 +25,7 @@ Task: [R3_VLM_EDIT_NEUTRAL_TASK.md](../../tasks/R3_VLM_EDIT_NEUTRAL_TASK.md). Re
 
 ## Gemini as edit planner and edit verifier (T-GEMINI-EDIT-VLM, decisions 526, 528, 456, 502)
 
-Task: [R3_GEMINI_EDIT_VLM_TASK.md](../../tasks/R3_GEMINI_EDIT_VLM_TASK.md). Code: `gemini_merged_primary.py` (merged-step route), `gemini_visual_transport.py` (verifier transport), `window_refusal.py`, `provider_windows.py`, `config.py` (`_validate_gemini_edit_stages`, `_validate_gemini_verifier`). Tests (CPU, fake SDK client, real ledger file, no key, no network): `test_gemini_edit_profiles`, `test_gemini_edit_verifier`, `test_gemini_edit_planner`, `test_gemini_edit_gate`. Overlay: [`gemini-edit-vlm.example.yaml`](../../configs/overlays/gemini-edit-vlm.example.yaml) (ships `enabled: false`).
+Task: [R3_GEMINI_EDIT_VLM_TASK.md](../../tasks/archive/closed-20261231/R3_GEMINI_EDIT_VLM_TASK.md). Code: `gemini_merged_primary.py` (merged-step route), `gemini_visual_transport.py` (verifier transport), `window_refusal.py`, `provider_windows.py`, `config.py` (`_validate_gemini_edit_stages`, `_validate_gemini_verifier`). Tests (CPU, fake SDK client, real ledger file, no key, no network): `test_gemini_edit_profiles`, `test_gemini_edit_verifier`, `test_gemini_edit_planner`, `test_gemini_edit_gate`. Overlay: [`gemini-edit-vlm.example.yaml`](../../configs/overlays/gemini-edit-vlm.example.yaml) (ships `enabled: false`).
 
 | Question | Answer |
 |---|---|

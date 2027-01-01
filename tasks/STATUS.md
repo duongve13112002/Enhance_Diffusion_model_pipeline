@@ -4,7 +4,7 @@ One file for the project state and the audit findings (decision 1229). Update it
 
 ## 1. Updated and conclusion
 
-**Updated 2027-01-01 11:45 ICT** (new PM session since 09:00; the audit below is of 2026-12-31). Today: the audit commits are green on CI and GitHub `main` = abc11990 (run 53072921135, repository private again, checked 11:13). Batch 3 is local and NOT pushed: the queue merge (c3ff3a0b), T55b.3 (50c2c9ac) and decisions 1232 to 1236; its last focused test run is in progress. The cloud pull request 1 (T65 to T68) is red on two tests and is merged after batch 3 with a repair (section 3, group 3).
+**Updated 2027-01-01 16:05 ICT** (new PM session since 09:00; the audit below is of 2026-12-31). Today: batch 3 (queue merge c3ff3a0b, T55b.3 50c2c9ac, decisions 1232 to 1236) is green on CI at 2c4279f1 on its second run (run 53106442755; the first run 53092877222 was red on five tests, repaired in 2c4279f1). The cloud pull request 1 (T65 to T68) is merged locally with the two byte-pinned profiles kept at our bytes; its checks and batch 4 CI follow. T64: slices A and G are built, each failed its first review, was repaired, and is in delta review; slice E is being built. Three runtime edits of the PM in batch 3 had no independent review: `claude_runtime.py` (`NamedEditStageClient.complete` refuses two more arguments), `correction_jobs_api.py` and `job_queue.py` (no direct `sqlite3` import).
 
 **Is the project on course? Partly.**
 - The product direction is right: generation, edit and generate-then-correct exist in code with the planner, references, verification and delivery steps the user asked for; no rule violation of the worst class was found in source.
@@ -21,7 +21,7 @@ Nothing open. D1 to D9 were answered on 2026-12-31 (decision 1230):
 | D1 | The Antigravity worker stack stays ("có thể xài") | none; O2 closed |
 | D2 | Inventories keyed by symbol name; line and digest witnesses go | T65, cloud branch |
 | D3 | Short brief for small non-runtime tasks | T66 (template, footer, brief lint), cloud branch |
-| D4 | Retire `wp8_*` once no gate evidence depends on it | T67, cloud branch |
+| D4 | Retire `wp8_*` once no gate evidence depends on it | T67, cloud branch: still in use, so the user keeps it ("cứ giữ nha", 2026-12-31) |
 | D5 | Finish T55b.3 | review of commit b35cd3a2, then rebase and merge after the queue |
 | D6 | Merged worktrees deleted (`mcmessy`, `oaiident`, `refedit1230`, `allow1230`); `unplanned1230` stays | done; T64 plan copied to `.tmp/pm-state/plans/T64-PLAN.md` |
 | D7 | Rewrite references so the 501 remaining closed task files can move | T68, cloud branch |
@@ -54,6 +54,11 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 |---|---|---|
 | T59 waiting queue, slices A and B (1205) | worktree `add1230`, head a25c72fc; third review PASS 19:30 | The 41 conflicts are resolved and tested (594 queue, mask and restore tests; 17,651 profile and inventory tests with 12 that passed only on rerun; lint and mypy clean): merge commit 560f5974 in worktree `placement1230`, parents dc56da88 and a25c72fc. Left: merge 560f5974 into the branch (the branch moved on by the witness refresh and the audit archive), rerun the registry tests, push, CI |
 | T55b.3 blind extra COUNT reading | worktree `oaicount2`, commits b35cd3a2 + e866da5f (reviewed PASS) | Rebase onto the branch and merge after the queue (D5) |
+| T65 inventories keyed by symbol name | branch `cloud/process-t65-t68`, commits 80e117f0, 137807ce | PM: CI and merge of the draft pull request |
+| T66 short brief form | same branch, 7071c850, 2797dfce | same |
+| T67 `wp8_*` scan (nothing removed) | same branch, 429d7f6e | same; the modules stay (user, 2026-12-31) |
+| T68 497 closed records archived, references rewritten | same branch, fef3ea69, f9938cae, 62c0667c | same; the queue and T55b.3 branches edit some of the same lines |
+| 10 of the 16 stale markers | same branch, 48045c51, 284ed078 | same |
 
 ### Group 3: in progress
 
@@ -91,7 +96,7 @@ Verified on 2026-12-31 in git or code, not taken from documents. "Branch" = `r3-
 | 187 A (T31) | January credit rows in the round profiles | only the import profile has `2027-01` |
 | 1217 | Cannot tell: downscaling exists on one OpenAI route, coverage of every cloud editor unverified | to check |
 
-Stale `applied: pending` markers (the decision is in fact applied; the marker needs updating): 1195, 1196, 1198, 1200, 1202, 1204, 1206, 1209, 1211, 1212, 1213, 1219, 1220, 1225, 1226, 1228.
+Markers: 10 of the 16 stale `applied: pending` markers are updated and their rows archived (2026-12-31). Six stay `pending`, because only local, untracked files can show them: 1209 (downscaled import pictures), 1213 (deletion of worker chats), 1219, 1220, 1226 and 1228 (credit, cloud consent and paid calls of the store import).
 
 ## 4. Open problems, heaviest first
 
@@ -114,11 +119,11 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 | C5 | `vast_host.py:1327`, `llama_build.py:299,308` | Hardcoded 60 s and 30 s timeouts | Take from the profile | open |
 | C6 | `editor_process.py:445-446`, `sam3_process.py:167-168` | Missing environment variable falls back to a source default path (inside the root) | Require the variable | open |
 | C7 | `qwen_service.py:1083`, `orchestration.py:290-305` | Hidden default argument; an unused one-worker queue class | Make required; delete | open |
-| O1 | `tasks/` | 1,130 closed records moved to the archive today; 501 stay because something names them | D7 | fixing |
+| O1 | `tasks/` | 1,130 closed records moved to the archive by the audit, 497 more by T68; 4 of the 501 stay because a test or a current procedure uses them | T68, cloud branch | fixed on the cloud branch, not merged |
 | O2 | `tools/agent-workflow/agy_*`, tests | Antigravity stack, about 38,000 lines, unused | Kept by the user (D1) | done |
-| O3 | ratchet and registry files, about 55 test files | Line and digest witnesses fail on unrelated edits (three red CI runs in two days) | D2 | open |
-| O4 | brief template, footer, lint; about 63,000 characters of mandatory reading per agent | Heavier than "result first" | D3 | open |
-| O5 | `wp8_*`, 9 modules | Old evaluation package | D4 | open |
+| O3 | ratchet and registry files, about 55 test files | Line and digest witnesses fail on unrelated edits (three red CI runs in two days) | T65, cloud branch: rows keyed by symbol name | fixed on the cloud branch, not merged |
+| O4 | brief template, footer, lint; about 63,000 characters of mandatory reading per agent | Heavier than "result first" | T66, cloud branch: short brief form; the amount of mandatory reading is unchanged | fixed on the cloud branch, not merged |
+| O5 | `wp8_*`, 9 modules | Old evaluation package | T67: not removed, three committed profiles, a run kind and a runtime importer use it ([scan](R3_PROCESS_T65_T68_TASK.md)). The user keeps the package | closed |
 | O6 | `config.py` 19,945 lines; 7 source files above 5,000 lines; tests 883,000 lines against 443,000 of source | Size | Split on touch only; no refactor round | open |
 | O7 | qualification layer (6 modules), 8 ledger modules, 4 job modules | Parallel machinery | Proposal: one runner, one ledger core, after the gate | open |
 | O8 | `.tmp/pm-scripts/` 1,182 one-off scripts | Temp not deleted | Delete all but the live few | open |
@@ -127,21 +132,27 @@ State: open / fixing / done. P = pipeline off course, C = code against the rules
 | R3 | `docs/README.md:11`, `README.md:31` | Release 0.14 and 0.15, the rule file says 0.34 | Refresh with P8 | open |
 | R4 | `.agents/log.md`, `.agents/registry.json` | Dead state files still tracked and named by an Antigravity profile | Remove with D1 | open |
 | R6 | `tools/agent-workflow/tests/test_standing_rules.py:218` | Red before the audit: the test wants "Haiku 5.5 high" in rule S22, the rule text no longer has it (tools tests are outside the CI shards) | Align the test with S22 | open |
-| R5 | `tasks/DECISIONS_INDEX.md` | 16 stale `applied: pending` markers (section 3) and about 500 older ones | Update the 16 with the next decision edit | open |
+| R5 | `tasks/DECISIONS_INDEX.md` | 6 of 16 stale `applied: pending` markers left (section 3) and about 500 older ones | 10 of the 16 updated on the cloud branch; the other six have no tracked evidence (the PM can add it from the laptop); the older ones wait | fixing |
 
 Checked and clean in source: no stub or TODO in required paths, no write outside the project root, no keyword or per-language list deciding an outcome, no pasted reference pixels outside the two named exceptions, no inventory entry classed `defect`. Not covered by this audit: provider fallback logic end to end, the stop path of every subprocess, the `keep_unchanged` implementation, smoke and qualification modules, the Vast and H200 profiles, and decisions older than 1195.
 
 ## 5. Next three tasks
 
-1. Push batch 3 (queue + T55b.3) with one CI run; promote main when green; repository private.
-2. Merge the cloud pull request 1 with the two-profile repair; batch 4 CI.
-3. T64 with the rotated-photo and OpenAI-reference work (P2, P3, P4) through CLI workers; then the FLUX requalification (T4g) and the live laptop rounds the user allowed (1235).
+1. Batch 4: the cloud pull request 1 merge with the two-profile repair, one CI run, main promoted when green.
+2. T64: integrate slices A and G when their delta reviews pass, slice E after its review; then slices B, C, D, F, H.
+3. The FLUX requalification (T4g) and the live laptop rounds the user allowed (1235).
 
 Dates and slips: `.tmp/pm-state/next-tasks.md`.
 
 ## 6. Log
 
+- 2027-01-01. Batch 3 pushed 14:23 at 2c4279f1; first CI run red on five tests (two stale role-count asserts, two count-route fixtures of T55b.3 that its review missed, one direct `sqlite3` import from the queue merge), second run 53106442755 green 15:54. T64 slice A (OpenAI lane for `count_source`, `image_reader`, `merged_vlm`) and slice G (editor orientation 1216, scaled references 1217) built; first reviews FAIL (A: two P2, G: four P2), both repaired, delta reviews running. Cloud pull request 1 merged locally.
 - 2027-01-01. CI run 53072921135 on abc11990 green 10:13; main promoted to abc11990, repository private 11:13. Queue and T55b.3 merged locally (batch 3, not pushed). Cloud pull request 1 exists, its CI red on two byte-pin tests. Decisions 1232 to 1236 (peer sessions by recent activity, WP8 stays, live rounds allowed inside the ledgers, local work only, cloud pull request merged by the PM). The old PM session archived, two stale peer sessions deleted with the user's go.
+- 2026-12-31. T65 (80e117f0, 137807ce) done on the cloud branch: round 1 FAIL (stale entry counts let a registered table grow), round 2 PASS.
+- 2026-12-31. T66 (7071c850, 2797dfce) done: round 1 FAIL (a second path in `Scope` was accepted), round 2 PASS.
+- 2026-12-31. T67 (429d7f6e) done as a scan, no module removed: round 1 FAIL (two errors in the scan), round 2 PASS.
+- 2026-12-31. T68 (fef3ea69, f9938cae, 62c0667c) done, 497 of 501 records moved: round 1 FAIL (three decision rows and nine cited lines), round 2 PASS.
+- 2026-12-31. Markers (48045c51, 284ed078) done, 10 of 16: round 1 FAIL (four rows without tracked evidence), round 2 PASS.
 - 2026-12-31. Decision 1231: T65 to T68 and the 16 stale markers go to ONE cloud session on branch `cloud/process-t65-t68` (cut from `r3-batch-20261011`), which reviews with in-app QA agents, commits as `duongve` with no AI attribution, pushes only its branch and opens a draft pull request; the local PM runs CI and merges. The user starts it; not started when this line was written.
 - 2026-12-31. Audit commits pushed to the branch 22:46 (head 34669d9c), no CI run on them yet.
 - 2026-12-31. T55b.3 repaired (e866da5f) and delta review PASS 22:17; not yet in the branch.

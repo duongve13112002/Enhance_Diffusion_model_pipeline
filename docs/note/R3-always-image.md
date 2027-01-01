@@ -1,6 +1,6 @@
 # R3-ALWAYS-IMAGE: an image is delivered unless the diffusion service is down
 
-Purpose: the single owner of the always-image contract (R-261, decisions 375-378, 382, 384, 388, 402, 404, 411): labels, state-to-label map, headers, routes, reason tokens, the reference trim record, the edit-side behaviour and the open points. Other documents link here and do not restate it. Usage: [docs/generation-pipeline.md](../generation-pipeline.md), [contracts/README.md](../../contracts/README.md), [configs/README.md](../../configs/README.md), [task](../../tasks/R3_ALWAYS_IMAGE_TASK.md). Verification: code inspection and CPU tests with labelled model-backend doubles (batches B1-B6); no live GPU run, no paid call.
+Purpose: the single owner of the always-image contract (R-261, decisions 375-378, 382, 384, 388, 402, 404, 411): labels, state-to-label map, headers, routes, reason tokens, the reference trim record, the edit-side behaviour and the open points. Other documents link here and do not restate it. Usage: [docs/generation-pipeline.md](../generation-pipeline.md), [contracts/README.md](../../contracts/README.md), [configs/README.md](../../configs/README.md), [task](../../tasks/archive/closed-20261231/R3_ALWAYS_IMAGE_TASK.md). Verification: code inspection and CPU tests with labelled model-backend doubles (batches B1-B6); no live GPU run, no paid call.
 
 ## Rule
 

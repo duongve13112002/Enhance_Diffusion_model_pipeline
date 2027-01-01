@@ -22,7 +22,7 @@ An unknown code cannot be stored verbatim. Persisted unknown or outcome-incompat
 
 ## Decision impact and tradeoffs
 
-The changed modules are `requirement_ledger.py`, `requirement_planner.py`, and `qwen_requirement_provider.py`; tests cover the provider bridge, ledger serialization and parallel isolation. The alternative of preserving exception messages or raw Qwen responses was rejected for privacy. The alternative of changing Qwen output-token or retry limits has no causal evidence from the current C06 hashes. The user-controlled configuration impact is none; this fixed vocabulary is a safety/protocol diagnostic, not an operational choice. See the [task handoff](../../tasks/R1_QWEN_RESPONSE_FAILURE_TAXONOMY_TASK.md) and [implementation notes](../../implementation-notes.md).
+The changed modules are `requirement_ledger.py`, `requirement_planner.py`, and `qwen_requirement_provider.py`; tests cover the provider bridge, ledger serialization and parallel isolation. The alternative of preserving exception messages or raw Qwen responses was rejected for privacy. The alternative of changing Qwen output-token or retry limits has no causal evidence from the current C06 hashes. The user-controlled configuration impact is none; this fixed vocabulary is a safety/protocol diagnostic, not an operational choice. See the [task handoff](../../tasks/archive/closed-20261231/R1_QWEN_RESPONSE_FAILURE_TAXONOMY_TASK.md) and [implementation notes](../../implementation-notes.md).
 
 ## Validation still required
 

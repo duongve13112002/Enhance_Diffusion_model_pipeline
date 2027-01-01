@@ -1,10 +1,10 @@
 # N031 R2 editor runtime pins: WeeLLM f9330d1 and Diffusers e0118ade
 
-Status: installed and verified in the project Windows `.venv` on 2026-09-25 (R2 WP1). The evidence is installed-source inspection, import and signature checks, CPU tests and a throwaway CPU CI replica. No model was loaded, no GPU inference ran and Linux was not run. Owner: Claude (agent work under user delegation). Task: [R2 WP1](../../tasks/R2_WP1_DEPENDENCY_MIGRATION_TASK.md). Extends [N027](N027-configurable-editor-backends-flux-default.md).
+Status: installed and verified in the project Windows `.venv` on 2026-09-25 (R2 WP1). The evidence is installed-source inspection, import and signature checks, CPU tests and a throwaway CPU CI replica. No model was loaded, no GPU inference ran and Linux was not run. Owner: Claude (agent work under user delegation). Task: [R2 WP1](../../tasks/archive/closed-20261231/R2_WP1_DEPENDENCY_MIGRATION_TASK.md). Extends [N027](N027-configurable-editor-backends-flux-default.md).
 
-Revised 2026-09-26 (R2 decision 39): the WeeLLM pin moved from the WP1 commit `df785ea5ed87` to `de0fa799329d`. The current-state statements below name the new commit. The reasons, the checks and the evidence consequences are in the [decision 39 addendum](#addendum-2026-09-26-weellm-de0fa799-r2-decision-39). Task: [R2 WeeLLM pin bump](../../tasks/R2_WEELLM_PIN_BUMP_TASK.md).
+Revised 2026-09-26 (R2 decision 39): the WeeLLM pin moved from the WP1 commit `df785ea5ed87` to `de0fa799329d`. The current-state statements below name the new commit. The reasons, the checks and the evidence consequences are in the [decision 39 addendum](#addendum-2026-09-26-weellm-de0fa799-r2-decision-39). Task: [R2 WeeLLM pin bump](../../tasks/archive/closed-20261231/R2_WEELLM_PIN_BUMP_TASK.md).
 
-Revised 2026-10-06 (R3 user decision 158): the WeeLLM pin moved from `de0fa799329d` to `f9330d1edf9c`. The current-state statements below name the new commit. This revision is phase 1 only: the source, profiles, tests and documents moved, while the shared `.venv` keeps the `de0fa799` build until the PM's phase-2 install, and the WeeLLM provenance gate refuses that build until then. The findings, the triton pin, the stale evidence and the phase-2 steps are in the [decision 158 addendum](#addendum-2026-10-06-weellm-f9330d1-r3-user-decision-158). Task: [R3 WeeLLM pin bump](../../tasks/R3_WEELLM_PIN_BUMP_TASK.md).
+Revised 2026-10-06 (R3 user decision 158): the WeeLLM pin moved from `de0fa799329d` to `f9330d1edf9c`. The current-state statements below name the new commit. This revision is phase 1 only: the source, profiles, tests and documents moved, while the shared `.venv` keeps the `de0fa799` build until the PM's phase-2 install, and the WeeLLM provenance gate refuses that build until then. The findings, the triton pin, the stale evidence and the phase-2 steps are in the [decision 158 addendum](#addendum-2026-10-06-weellm-f9330d1-r3-user-decision-158). Task: [R3 WeeLLM pin bump](../../tasks/archive/closed-20261231/R3_WEELLM_PIN_BUMP_TASK.md).
 
 ## Question and purpose
 
@@ -114,7 +114,7 @@ Then restore the changed source, test, profile and requirement files from Git. C
 
 ## Addendum 2026-09-26: WeeLLM de0fa799 (R2 decision 39)
 
-Status: installed in the project Windows `.venv` and checked on CPU only. No GPU compute ran. The only models built were meta-device models for header checks. Nothing was downloaded apart from the WeeLLM Git source, and Linux was not run. Owner: Claude (agent work under user delegation). Task: [R2 WeeLLM pin bump](../../tasks/R2_WEELLM_PIN_BUMP_TASK.md).
+Status: installed in the project Windows `.venv` and checked on CPU only. No GPU compute ran. The only models built were meta-device models for header checks. Nothing was downloaded apart from the WeeLLM Git source, and Linux was not run. Owner: Claude (agent work under user delegation). Task: [R2 WeeLLM pin bump](../../tasks/archive/closed-20261231/R2_WEELLM_PIN_BUMP_TASK.md).
 
 ### Upstream change
 
@@ -230,7 +230,7 @@ The served Images Edit capability evidence under `runs/capability-evidence/` doe
 
 ## Addendum 2026-10-06: WeeLLM f9330d1 (R3 user decision 158)
 
-Status: phase 1 only. The source, profiles, tests and documents moved to `f9330d1edf9c93424ba156b278245f153abd6cf7` in the R3 worktree. The shared `.venv` still holds `de0fa799`, so nothing was installed and no GPU or model run happened. The evidence is raw upstream source read at both full SHAs from a project-local clone, header-only and meta-device CPU probes, PyPI metadata and the project's evidence checkers run read-only. Owner: Claude (agent work under user delegation). Task: [R3 WeeLLM pin bump](../../tasks/R3_WEELLM_PIN_BUMP_TASK.md); its Attempt 1 research table cites every source line.
+Status: phase 1 only. The source, profiles, tests and documents moved to `f9330d1edf9c93424ba156b278245f153abd6cf7` in the R3 worktree. The shared `.venv` still holds `de0fa799`, so nothing was installed and no GPU or model run happened. The evidence is raw upstream source read at both full SHAs from a project-local clone, header-only and meta-device CPU probes, PyPI metadata and the project's evidence checkers run read-only. Owner: Claude (agent work under user delegation). Task: [R3 WeeLLM pin bump](../../tasks/archive/closed-20261231/R3_WEELLM_PIN_BUMP_TASK.md); its Attempt 1 research table cites every source line.
 
 ### Upstream change
 

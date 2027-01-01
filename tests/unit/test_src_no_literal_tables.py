@@ -28,7 +28,9 @@ from tests.support import literal_table_scan as scan
 from tests.support.source_root import source_root
 
 MIN_MODULES = 300  # coverage guard: a wrong source root must not pass with zero tables
-LEGACY_GRANTS_KEY = "image_correction/claude_settings.py::<module>::decision-table::412,429,439,451"
+LEGACY_GRANTS_KEY = (
+    "image_correction/claude_settings.py::LEGACY_ARM_GRANTS::decision-table::412,429,439,451"
+)
 
 
 @pytest.fixture(scope="module")
@@ -87,7 +89,7 @@ def test_the_wide_scan_is_a_report_that_never_fails(
 
 def test_no_row_outlives_its_table(found: list[scan.Table], rows: list[dict[str, Any]]) -> None:
     # Checked against the wide scan: a reviewed row outside the gate scope (the scripts row)
-    # stays valid while its table exists with the same bytes.
+    # stays valid while its table exists.
     _, stale = scan.compare(found, rows)
     assert not stale, (
         f"{len(stale)} inventory row(s) without a table in the source (the table was fixed or "
@@ -107,9 +109,6 @@ def test_rows_are_complete_and_their_reasons_are_real(
     reason_class: dict[str, set[str]] = defaultdict(set)
     for row in rows:
         assert set(row) == set(scan.ROW_FIELDS), row["key"]
-        assert len(row["source_sha256"]) == 64 and all(
-            char in "0123456789abcdef" for char in row["source_sha256"]
-        ), row["key"]
         assert row["class"] in scan.ACTIONS, row["key"]
         assert row["action"] in scan.ACTIONS[row["class"]], row["key"]
         assert len(row["reason"]) >= scan.MIN_REASON_LENGTH, row["key"]

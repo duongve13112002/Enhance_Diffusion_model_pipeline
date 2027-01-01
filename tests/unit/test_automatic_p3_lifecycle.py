@@ -7,7 +7,7 @@ Bug classes: N1 silent conflict skip, N2 reserved-identity spellings (Unicode fo
 characters, dashes, confusables), N3 recovery aborted before the automatic jobs settle, N5
 deadline exits that bypass the settler, N6 store refusals that skip the terminal fallback,
 N7 an automatic-only field in other modes' results. Rows are mapped in
-tasks/R3_AUTO_MODE_P3_TASK.md.
+tasks/archive/closed-20261231/R3_AUTO_MODE_P3_TASK.md.
 """
 
 from __future__ import annotations

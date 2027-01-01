@@ -1,6 +1,6 @@
 # N047: Qwen-Image-2.1 preauthorization prompt-budget boundary
 
-Status: PM source inspection and Sol Attempt 1 CPU implementation, 2026-09-28. No new Qwen inference or external provider qualification. Used by `R2_QWEN21_PREFLIGHT_TASK.md` after FLUX baseline `ec1e31c`.
+Status: PM source inspection and Sol Attempt 1 CPU implementation, 2026-09-28. No new Qwen inference or external provider qualification. Used by `tasks/archive/closed-20261231/R2_QWEN21_PREFLIGHT_TASK.md` after FLUX baseline `ec1e31c`.
 
 ## Verified inputs
 

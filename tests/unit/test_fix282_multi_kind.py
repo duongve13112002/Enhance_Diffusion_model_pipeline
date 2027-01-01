@@ -324,11 +324,11 @@ def test_cross_kind_refusal_refuses_every_kind(bowl: dict[str, Any], code: Place
 
 
 def test_two_kinds_citing_one_count_phrase_are_no_longer_refused_for_the_span() -> None:
-    # ``cbebd5be`` (audit fix A2; ``tasks/R3_AUDIT_FIX_A2_TASK.md:180``: "numeral parsers and
-    # overlapping-phrase heuristic removed"; decisions 630-631) dropped ``spans_overlap`` from
-    # ``_cross_kind_refusal``: the count is the model's reading of each kind, and the checks that
-    # remain are distinct groups, a bound reading and box overlap. Both kinds are accepted here
-    # (accepted risk under decision 630: the value is the model's reading).
+    # ``cbebd5be`` (audit fix A2; ``tasks/archive/closed-20261231/R3_AUDIT_FIX_A2_TASK.md:182``:
+    # "numeral parsers and overlapping-phrase heuristic removed"; decisions 630-631) dropped
+    # ``spans_overlap`` from ``_cross_kind_refusal``: the count is the model's reading of each kind,
+    # and the checks that remain are distinct groups, a bound reading and box overlap. Both kinds
+    # are accepted here (accepted risk under decision 630: the value is the model's reading).
     bowl = {
         "count_form": "delta",
         "count_value": 2,

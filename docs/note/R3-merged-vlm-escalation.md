@@ -1,6 +1,6 @@
 # Claude escalation for the merged VLM role (M4)
 
-Task: [R3_MERGED_VLM_TASK.md](../../tasks/R3_MERGED_VLM_TASK.md), section "M4". Requirements R-258, R-261; decisions 236, 309, 315, 365, 382, 406-408.
+Task: [R3_MERGED_VLM_TASK.md](../../tasks/archive/closed-20261231/R3_MERGED_VLM_TASK.md), section "M4". Requirements R-258, R-261; decisions 236, 309, 315, 365, 382, 406-408.
 
 ## What it is
 

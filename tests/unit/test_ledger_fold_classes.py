@@ -1,7 +1,8 @@
 """T-LEDGER-FOLD pre-mortem classes (decision 559): kind scope, transitivity, parity, refusals.
 
-Each test names the pre-mortem probe it closes (``tasks/R3_LEDGER_FOLD_PREMORTEM.md``). Shapes on
-the English prompts are labelled generated stand-ins, never live planner evidence.
+Each test names the pre-mortem probe it closes
+(``tasks/archive/closed-20261231/R3_LEDGER_FOLD_PREMORTEM.md``). Shapes on the English prompts are
+labelled generated stand-ins, never live planner evidence.
 """
 
 from __future__ import annotations

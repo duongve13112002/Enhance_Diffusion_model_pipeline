@@ -2,9 +2,9 @@
 # Exact multilingual and confusable fixture text is intentional.
 """T-LANG-MODEL-FIRST S2: structural checks and the two-reader authority rule.
 
-The pre-mortem table of ``tasks/R3_LANG_MODEL_FIRST_TASK.md`` as fail-closed tests. The module under
-test holds no word list: every language in these fixtures is data, and no test depends on the
-module knowing any of them.
+The pre-mortem table of ``tasks/archive/closed-20261231/R3_LANG_MODEL_FIRST_TASK.md`` as fail-closed
+tests. The module under test holds no word list: every language in these fixtures is data, and no
+test depends on the module knowing any of them.
 """
 
 from __future__ import annotations

@@ -3,7 +3,8 @@
 Labelled doubles only: the VLM is the scripted ``ScriptedVerifier`` and the retrieval service
 is the JSON double of the GEN-RETRIEVAL tests; nothing here is live inference, and live VLM
 judgement quality (negation, word sense, languages) is ``not_run``. Each test names the
-pre-mortem row it covers (tasks/R3_REF_VERIFY_TASK.md, "Pre-mortem mapping").
+pre-mortem row it covers (tasks/archive/closed-20261231/R3_REF_VERIFY_TASK.md, "Pre-mortem
+mapping").
 """
 
 from __future__ import annotations

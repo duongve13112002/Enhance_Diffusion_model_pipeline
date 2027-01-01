@@ -2,7 +2,7 @@
 
 Requirements: R-070 (automatic mode), R-072 (unverified results are returned, never passed),
 R-074 (every human gate has an automatic outcome), R-075 (false-pass fields), R-077 (verifier
-relation). Premortem rows A1-A9 are mapped in tasks/R3_AUTO_MODE_TASK.md.
+relation). Premortem rows A1-A9 are mapped in tasks/archive/closed-20261231/R3_AUTO_MODE_TASK.md.
 """
 
 from __future__ import annotations

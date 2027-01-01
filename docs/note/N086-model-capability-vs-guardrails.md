@@ -85,7 +85,7 @@ Access date 2026-10-12. Raw = page text read by me; summary = fetch-tool summary
 | E11 | `dev.yaml:888-894` (R2 P4b, decision 114) | raw | Qwen 3 references peaked 6308 MiB over the 6144 MiB budget; stepped down to 2 | obs |
 | E12 | N066 S23 (secondary blog, single image and seed) | summary | Qwen-Image 2.1 pixel shift fixed by setting output size; changed pixels outside the edit 12.8% to 2.6% | doc, weak |
 | E13 | N058, N068, N075, N084, N085, R3-auto-add (repo notes) | raw | Reused for reference prompting, gate inventory, automatic-mode map and R3 behaviour; line numbers re-verified at HEAD | code and doc |
-| E14 | `tasks/R3_GPU_BATCH_TASK.md`, `tasks/R3_GPU_BATCH2_TASK.md` | raw | Run 1: e2e arm A 0 of 5 completed (4 `planner_identity_missing`, 1 `needs_review`); FLUX base 355 s, 6098 MiB; Qwen steps stopped by decision 280. These runs carry **no** evidence about quality gains or losses of any guardrail | obs |
+| E14 | `tasks/archive/closed-20261231/R3_GPU_BATCH_TASK.md`, `tasks/archive/closed-20261231/R3_GPU_BATCH2_TASK.md` | raw | Run 1: e2e arm A 0 of 5 completed (4 `planner_identity_missing`, 1 `needs_review`); FLUX base 355 s, 6098 MiB; Qwen steps stopped by decision 280. These runs carry **no** evidence about quality gains or losses of any guardrail | obs |
 
 ## Not verified and not run
 

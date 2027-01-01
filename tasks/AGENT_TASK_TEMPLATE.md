@@ -1,5 +1,20 @@
 # Agent Task and Configuration Audit Template
 
+## Short form (decision 1230)
+
+For a small task with no runtime effect (documents, task records, tests, process tools). The whole brief is these four lines and the [footer](AGENT_BRIEF_FOOTER.md); no other section of this template applies.
+
+```text
+Kind: short
+Goal: <one result>
+Finish line: <checks that need no user>
+Scope: <comma-separated paths under docs/, tasks/, tests/ or tools/agent-workflow/, or a root .md file>
+```
+
+`brief_lint.py` refuses a missing line and any other path. A change to runtime code, profiles, prompts, contracts, scripts or dependencies uses the full form below, with `Configuration impact` and `Research required before code`. `AGENTS.md` still governs the work: the short plan goes into the task file and the report follows its section 13.
+
+# Full form
+
 ## Brief header (decision 336)
 
 - **Goal:** one result, finished in one run; a redo loop is the failure.
@@ -23,7 +38,7 @@ After approval, build one step at a time inside scope, with a two-line summary p
 > [!IMPORTANT]
 > Runtime work cannot start until `Configuration impact` is complete and cannot be accepted until every changed operational value has a tested row in `Configuration audit`. Missing or ignored configuration is a failed task.
 
-Use this compact template for every delegated task. Remove irrelevant rows only when the `Configuration impact` section explains why they are not applicable.
+Use this compact template for every delegated task that is not in the short form. Remove irrelevant rows only when the `Configuration impact` section explains why they are not applicable.
 
 ## Task brief
 

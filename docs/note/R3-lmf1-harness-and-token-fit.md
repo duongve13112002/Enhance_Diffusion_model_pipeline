@@ -19,7 +19,7 @@ values/verdict labels. The historical offline baseline was regenerated and the t
 example profiles re-pinned; heldout has gained a field. Construction input and live stamps
 remain unchanged. Baseline construction output loses four pre-existing duplicate results;
 its480 unique results are identical. Details, hashes and CPU verification are in the
-[application report](../../tasks/R3_LABELS_637_TASK.md).
+[application report](../../tasks/archive/closed-20261231/R3_LABELS_637_TASK.md).
 
 `scripts/gguf_token_counter.py` rebuilds the Qwen3.5 byte-level BPE from the 2B GGUF metadata (`tokenizer.ggml.pre = qwen35`, vocab 248 320, 247 587 merges, the pre-tokenizer regex of `llama-vocab.cpp`, whole-word vocabulary lookup before merges), offline. Proof: canonical `llama-server.exe` b10883, CPU only (`-ngl 0`, `CUDA_VISIBLE_DEVICES=-1`), loopback, no projector; `POST /tokenize` against the counter on 20 LMF-1 rows (mixed scripts) and the three probe prompts with their rendered V23 system and user texts: 29 of 29 identical id lists. The V23 prompt is 1 120 system tokens; the worst of the probes and the 84 frozen prompts is 2 429 tokens (system + user), against 6 144 tokens of input room in the committed 14 336-token slot (8 192 output tokens): slack 3 715. The byte bound (-2 890) overstated the use about 3.7 times. Profiles with the 2B file (14 of 15) therefore fit `required`; `configs/linux-h200.yaml` (27B) has no local tokenizer and keeps the byte bound (does not fit by it; unproven by tokens). No profile key was added: nothing in production reads a token count, the test keys the counter by the profile's existing `vision.gguf_sha256`.
 

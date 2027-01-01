@@ -2,7 +2,7 @@
 
 Status: implementation in progress; this note records source inspection and labelled CPU
 fixtures, not live model accuracy or an accepted handoff. Validation progress and
-commands are in [the task file](../../tasks/R3_AUDIT_FIX_A1_TASK.md).
+commands are in [the task file](../../tasks/archive/closed-20261231/R3_AUDIT_FIX_A1_TASK.md).
 
 The configured model reads intent before retrieval. Code binds its quotations using NFC
 only and executes typed polarity, identity, variant and integer-count fields. Missing or

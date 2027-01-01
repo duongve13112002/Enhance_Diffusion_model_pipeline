@@ -205,7 +205,7 @@ def _b(probe: str, *checks: str) -> Binding:
 
 
 # protocol-bound binding table (decision 758), aligned with the probe cells as built in `agy_probe_run.py`
-# (`tasks/R3_AGY_BUILD_TASK.md` "Binding alignment"). Every check named here is one a live report carries
+# (`tasks/archive/closed-20261231/R3_AGY_BUILD_TASK.md` "Binding alignment"). Every check named here is one a live report carries
 # (C1 emits `codex_turn_after_agy_complete` since decision 786). `None` = no binding is defined: the cell is
 # always refused.
 BINDINGS: dict[str, Binding | None] = {

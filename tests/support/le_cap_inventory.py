@@ -3,6 +3,9 @@
 ``tests/support/le_cap_inventory.json`` holds one row per cap found by ``le_cap_scan``;
 ``tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md`` is the table rendered from it. Classes follow
 CLAUDE.md section 5; the action says what attempts A3/A4 do with the row.
+
+The evidence records that a reason names (``R3_T93_RATCHET_EVIDENCE_*.md``) are in
+``tasks/archive/closed-20261231/``; a cited line does not count the two banner lines at the top.
 """
 
 from __future__ import annotations

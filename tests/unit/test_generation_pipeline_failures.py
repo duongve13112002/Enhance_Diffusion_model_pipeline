@@ -1,9 +1,9 @@
 """GEN-PIPELINE failure table (design section 5), deadlines, cancel and licence rows.
 
-Each test names its pre-mortem ID (``tasks/R3_GEN_PIPELINE_PREMORTEM.md`` and the Gemini
-supplement). Fail-closed invariant: no failure, cap, unverifiable or disagreeing verdict and
-no unmapped exception can end in ``completed``. Labelled doubles only; nothing here is live
-inference.
+Each test names its pre-mortem ID (``tasks/archive/closed-20261231/R3_GEN_PIPELINE_PREMORTEM.md``
+and the Gemini supplement). Fail-closed invariant: no failure, cap, unverifiable or disagreeing
+verdict and no unmapped exception can end in ``completed``. Labelled doubles only; nothing here is
+live inference.
 """
 
 from __future__ import annotations

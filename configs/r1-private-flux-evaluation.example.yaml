@@ -660,7 +660,7 @@ editor:
       # R2 WP12-B2b: 100 ms, from the B2 dev FLUX served arrival gaps (31, 16 and 15 ms
       # at the 15.625 ms Windows timer tick) with margin. R2 WP12-B2c measured this
       # listener's own served gaps (16, 16 and 16 ms, 3 of 3 rounds batched), so the
-      # window stays (decision 45; tasks/R2_WP12_B2C_TASK.md).
+      # window stays (decision 45; tasks/archive/closed-20261231/R2_WP12_B2C_TASK.md).
       batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0

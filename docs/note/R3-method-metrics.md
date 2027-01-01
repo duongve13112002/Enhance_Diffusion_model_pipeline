@@ -1,7 +1,7 @@
 # R3 method metrics (decisions 304, 305; R-253)
 
 Purpose: the facts behind relative COUNT method B/A, per-stage timings, SAM count reuse and the
-method comparison report. Task file: [R3_METHOD_METRICS_TASK.md](../../tasks/R3_METHOD_METRICS_TASK.md).
+method comparison report. Task file: [R3_METHOD_METRICS_TASK.md](../../tasks/archive/closed-20261231/R3_METHOD_METRICS_TASK.md).
 
 ## Findings
 

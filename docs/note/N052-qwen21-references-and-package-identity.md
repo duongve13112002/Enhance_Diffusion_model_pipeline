@@ -2,7 +2,7 @@
 
 - **ID:** N052 (created as N051 in the P4a worktree; N051 is the D2 root-cause note on main). **Owner:** R2 P4a implementer (Opus 5.5, attempt 1 and its P3 follow-up). **Created:** 2026-10-02.
 - **Status:** source inspection and CPU contract tests (P4a); the P4b live requalification ran on 2026-10-02 at N = 2 (see the P4b update below). Every D3 live run is `not_run`.
-- **Task:** [R2_P4A_QUALIFICATION_TOOLING_TASK.md](../../tasks/R2_P4A_QUALIFICATION_TOOLING_TASK.md).
+- **Task:** [R2_P4A_QUALIFICATION_TOOLING_TASK.md](../../tasks/archive/closed-20261231/R2_P4A_QUALIFICATION_TOOLING_TASK.md).
 
 ## Question and purpose
 

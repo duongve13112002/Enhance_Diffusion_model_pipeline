@@ -27,7 +27,9 @@ def test_phase_c_frozen_hash_gate(project_tmp: Path, changed: str | None) -> Non
     shell = shutil.which("pwsh") or shutil.which("powershell")
     if shell is None:
         pytest.skip("PowerShell unavailable; runbook execution requires PowerShell")
-    addendum = (ROOT / "tasks/R2_WP13_PHASE_C_ADDENDUM.md").read_text(encoding="utf-8")
+    addendum = (ROOT / "tasks/archive/closed-20261231/R2_WP13_PHASE_C_ADDENDUM.md").read_text(
+        encoding="utf-8"
+    )
     preparation = re.findall(r"```powershell\n(.*?)```", addendum, re.DOTALL)[0]
     gate = preparation[preparation.index("function Assert-FrozenHashes") :]
     assert preparation.index("Assert-FrozenHashes\n") < preparation.index("Invoke-Git apply")

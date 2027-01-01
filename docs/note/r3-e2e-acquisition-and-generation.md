@@ -4,7 +4,7 @@ Purpose: constrain `scripts/r3_e2e/` acquisition, quarantine and evaluation.
 Current verification: a3 follow-up, 2026-10-09; primary documentation read over the web,
 synthetic CPU tests only. No image-service API, binary download, provider or GPU call.
 Research evidence, configuration audit and commands are owned by
-[the follow-up task record](../../tasks/R3_E2E_COLLECTOR_TASK.md#a3-follow-up).
+[the follow-up task record](../../tasks/archive/closed-20261231/R3_E2E_COLLECTOR_TASK.md#a3-follow-up).
 
 ## Documentation findings and acquisition gate
 

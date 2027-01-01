@@ -1,6 +1,6 @@
 """tool_guard.py (PreToolUse): write guard, git guard, inline interpreter, pytest slot, read router, failure policy.
 
-Table rows carry the pre-mortem case IDs (tasks/R3_GUARD_HOOKS_PREMORTEM.md) or `X-` for added cases. Verdicts:
+Table rows carry the pre-mortem case IDs (tasks/archive/closed-20261231/R3_GUARD_HOOKS_PREMORTEM.md) or `X-` for added cases. Verdicts:
 B block, W warn (additionalContext), A allow. Commands are only parsed, never run; path checks use the `guard_repo`
 fixture repository (conftest.py).
 """
@@ -956,7 +956,7 @@ def test_case_variants_of_a_tracked_path_are_blocked(guard_repo: Path, flips: li
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# Fix round 1: every reviewer probe (tasks/R3_GUARD_HOOKS_REVIEW.md F1-F15, R3_GUARD_HOOKS_REVIEW_GEMINI.md G1-G6)
+# Fix round 1: every reviewer probe (tasks/archive/closed-20261231/R3_GUARD_HOOKS_REVIEW.md F1-F15, tasks/archive/closed-20261231/R3_GUARD_HOOKS_REVIEW_GEMINI.md G1-G6)
 # and the sibling forms of each class (invariant I-6 in the task file). Rows: (case, mode, tool, command, verdict).
 
 FR1_CASES = [
@@ -1201,7 +1201,7 @@ def test_fix_round_1_probes(
     check(guard_repo, case, tool, command, expect, mode=mode)
 
 
-# Fix round 2: the round-2 reviewers' exact inputs (tasks/R3_GUARD_HOOKS_REVIEW.md N1-N9, Gemini R2 P1), siblings
+# Fix round 2: the round-2 reviewers' exact inputs (tasks/archive/closed-20261231/R3_GUARD_HOOKS_REVIEW.md N1-N9, Gemini R2 P1), siblings
 # and allowed controls. `README.md` is not tracked in the fixture; it is outside the allowlist like any root file.
 FR2_CASES = [
     # N1, Gemini P1, N7: every launcher argument is scanned as inner text (alias, unknown option, `/` prefix)

@@ -2,11 +2,12 @@
 
 Labelled doubles only: scripted generation stages (``generation_pipeline_doubles``) and a
 ``StubCorrector`` that records what it is handed. Nothing here is live inference or a real
-correction job. Pre-mortem rows (``tasks/R3_GEN_CORRECT_PREMORTEM_GEMINI.md``) are named in the
-test names: ATK-COR-BIND-01/03/04, LIFE-01/02/03, POL-01/02/03, UNI-01 and the master
-invariant (the generation output is never dropped, demoted or replaced by the correction).
-PM ruling (turn 2): a verified full automatic correction pass completes the product request
-with the corrected image as the named deliverable; anything else keeps the generation terminal.
+correction job. Pre-mortem rows
+(``tasks/archive/closed-20261231/R3_GEN_CORRECT_PREMORTEM_GEMINI.md``) are named in the test names:
+ATK-COR-BIND-01/03/04, LIFE-01/02/03, POL-01/02/03, UNI-01 and the master invariant (the generation
+output is never dropped, demoted or replaced by the correction). PM ruling (turn 2): a verified full
+automatic correction pass completes the product request with the corrected image as the named
+deliverable; anything else keeps the generation terminal.
 """
 
 from __future__ import annotations

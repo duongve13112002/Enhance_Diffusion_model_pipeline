@@ -6,8 +6,9 @@ are covered by ``test_fix282_count_reading``. Invariant (decision 130, fail-clos
 a Hypothesis property on the default derandomized ``ci`` profile: the only refusals of a read
 count are feasibility checks or the named protocol bounds, and an accepted plan is exact.
 
-The pre-mortem classes of ``tasks/R3_QUANTITY_CAPS_PREMORTEM_GEMINI.md`` still tracked here:
-class 5 resource exhaustion, 6 protocol and evidence integrity, 7 false-pass paths.
+The pre-mortem classes of ``tasks/archive/closed-20261231/R3_QUANTITY_CAPS_PREMORTEM_GEMINI.md``
+still tracked here: class 5 resource exhaustion, 6 protocol and evidence integrity, 7 false-pass
+paths.
 """
 
 from __future__ import annotations
