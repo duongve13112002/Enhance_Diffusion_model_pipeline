@@ -1,5 +1,23 @@
 # Implementation Notes
 
+## Rotated photos in the cloud picture checks and audits (T64 slice E, decisions 1215, 1221, R-261, R-267)
+
+Claude, Gemini and OpenAI checks accept a rotated photo and send it upright. Receipts, SOURCE counts and replies bind the original and the sent hash; each cloud audit call stores its own picture record beside the reply. Offline evidence only, 0 live calls. [Transfer rules](docs/note/R3-vlm-image-transfer-limits.md), [Claude forms](docs/note/N070-claude-provider-implementation.md)
+
+Integration with slice A: the OpenAI SOURCE counter now records both hashes too. Its ledger has no picture digest, so an earlier OpenAI count is never reused and costs one more call within the caps. Reuse needs a new ledger column and layout version, which refuses existing ledger files; that is not decided.
+
+Deployment effects: cloud jobs stopped under older code hold historical receipts and must be run again; older SOURCE counts are asked again within the caps.
+
+Owner decision open: a rotated CMYK JPEG is refused on Claude. The alternatives are a named RGB conversion or a lossless JPEG rotation tool.
+
+Accepted residuals of the final review:
+
+1. P2-4: two jobs submitted with the same `output_dir` that get the same reply. The second pays one call, then ends in `raw-response-persistence-failed`; the first stays valid. Needs its own task.
+2. B1: a probe file left by a crash or a failed removal refuses every later audit in that directory before its call. A unique probe name fixes B1 and B2.
+3. B2: of two processes that probe one directory together, the second is refused before its call.
+4. B3: a probe cleanup can remove the empty folder just before another process stores its reply; that process pays one call without a receipt.
+5. B4: a foreign file planted at a later reply refuses the audit, but the earlier reply stays stored without a picture record. No receipt is issued.
+
 ## OpenAI lane for SOURCE count, image numbers and merged planning (T64 slice A, decision 1214, R-261, R-267)
 
 Decision 1214 wants every VLM role on all lanes. `count_source`, `image_reader` and `merged_vlm` now run on OpenAI when a profile binds and grants them; no lane falls back to another. Offline evidence only, 0 live calls. [Settings and examples](docs/note/OAIPLAN-1227.md)

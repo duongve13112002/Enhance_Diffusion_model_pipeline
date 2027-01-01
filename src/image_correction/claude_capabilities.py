@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-import io
 from pathlib import Path
 from typing import Final, Literal
 
-from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
 from image_correction.claude_settings import CLAUDE_CALL_ROLES, ClaudeSettings
@@ -91,29 +89,6 @@ class ClaudeImageTransferError(ClaudeSetupError):
     def __init__(self, message: str, *, code: str) -> None:
         super().__init__(message)
         self.code = code
-
-
-class ClaudeSpatialEvidenceError(ClaudeSetupError):
-    def __init__(self) -> None:
-        super().__init__(
-            "Claude spatial evidence requires canonical EXIF orientation; "
-            "canonicalize the source upstream"
-        )
-
-
-def refuse_noncanonical_spatial_exif(data: bytes) -> None:
-    """Inspect EXIF metadata only; never transpose or decode spatial pixels."""
-    try:
-        with Image.open(io.BytesIO(data)) as opened:
-            orientation = opened.getexif().get(274, 1)
-            if type(orientation) is not int or orientation not in range(1, 9):
-                raise ClaudeSetupError("Claude EXIF orientation is invalid")
-            if orientation != 1:
-                raise ClaudeSpatialEvidenceError()
-    except ClaudeSetupError:
-        raise
-    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
-        raise ClaudeSetupError("Claude spatial image metadata is invalid") from None
 
 
 class CapabilityModel(BaseModel):

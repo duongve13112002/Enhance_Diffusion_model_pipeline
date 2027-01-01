@@ -73,7 +73,7 @@ Built 2026-10-09 by an independent requirements audit; header refreshed 2026-12-
 | R-059 | Per-route preservation `off`/`report`/`gate` (default off, gate only after calibration) plus a label round of about 30 bad rows per route. | 184, 191c | met (CPU): PRES-REPORT (`30d60eaf`); choices provisional per 273 | R3-PRES-REPORT |
 | R-060 | Perception-oriented preservation metric redesign, pre-registered, then a small bad-case label round. | 169b | met (CPU): PRES-REPORT (`30d60eaf`) | R3-PRES-REPORT |
 | R-061 | SAM 3 through Transformers `Sam3Model`/`Sam3Processor`. | R13, s10 | met | - |
-| R-062 | Claude audit and verification refuse noncanonical EXIF orientation. | 194d | met (Claude provider) | - |
+| R-062 | Cloud picture checks and audits on Claude, Gemini and OpenAI accept a rotated photo and send it upright. The evidence binds the original and the sent hash. A picture that cannot be turned is refused before the key, the call and the ledger row. | 1215, 1221 (replace 194d) | met (CPU doubles; 0 live calls). A rotated CMYK JPEG is refused on Claude: owner decision open. A SOURCE count on OpenAI is not reused ([note](../docs/note/OAIPLAN-1227.md)) | T64 |
 
 ## Automatic mode and verification
 

@@ -44,7 +44,11 @@ from image_correction.audit_receipt import (
     verify_audit_receipt,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
-from image_correction.auto_reference_artifacts import StoredReplyError, verify_stored_replies
+from image_correction.auto_reference_artifacts import (
+    StoredReplyError,
+    verify_placement_pictures,
+    verify_stored_replies,
+)
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.auto_reference_synthesis import verify_auto_plan
 from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID, AutomaticRefusal
@@ -1544,6 +1548,7 @@ def _record_selection(
                     job.job_id,
                     {"placement": auto_references.placement_response_sha256s},
                 )
+            verify_placement_pictures(store, job.job_id, audit_receipt_view(placement_receipt))
         derived = derive_selection(
             request=request,
             ledger=ledger,

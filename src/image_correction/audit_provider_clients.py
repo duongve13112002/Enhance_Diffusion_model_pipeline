@@ -218,9 +218,6 @@ class _CloudAuditClient:
 
     # -- provider specifics ---------------------------------------------------------------------
 
-    def _check_image(self, data: bytes) -> None:
-        """Refuse an image the provider cannot be sent as spatial evidence."""
-
     async def _call(
         self,
         *,
@@ -429,21 +426,16 @@ class _CloudAuditClient:
                 with Image.open(io.BytesIO(data)) as opened:
                     media_type = _MEDIA_TYPES.get(opened.format or "")
                     # The manifest declares the displayed size, and the fit sends that frame.
-                    displayed = (
-                        oriented_size(opened.size, read_image_orientation(data, opened))
-                        if self.provider_id == PROVIDER_OPENAI
-                        else None
-                    )
+                    displayed = oriented_size(opened.size, read_image_orientation(data, opened))
                 if media_type is None:
                     raise ValueError("audit image media type is unsupported")
                 manifest = attachment.manifest
                 if hashlib.sha256(data).hexdigest() != manifest.sha256:
                     raise ValueError("audit image does not match its manifest")
-                if displayed not in (None, (manifest.width, manifest.height)):
+                if displayed != (manifest.width, manifest.height):
                     raise ValueError("audit image dimensions do not match its manifest")
             except (OSError, ValueError):
                 raise _error("audit_image_unreadable") from None
-            self._check_image(data)
             result.append(
                 _AuditImage(
                     manifest.label,
@@ -574,19 +566,6 @@ class ClaudeAuditClient(_CloudAuditClient):
         super().__init__(paths, stage_client.settings.model_id, role)
         self._stage = stage_client
         self._booked: Literal["audit", "reader"] = role
-
-    def _check_image(self, data: bytes) -> None:
-        from image_correction.claude_capabilities import (
-            ClaudeSpatialEvidenceError,
-            refuse_noncanonical_spatial_exif,
-        )
-
-        try:
-            refuse_noncanonical_spatial_exif(data)
-        except ClaudeSpatialEvidenceError:
-            raise _error("audit_spatial_exif_not_canonical") from None
-        except (ValueError, OSError):
-            raise _error("audit_image_unreadable") from None
 
     async def _call(
         self,

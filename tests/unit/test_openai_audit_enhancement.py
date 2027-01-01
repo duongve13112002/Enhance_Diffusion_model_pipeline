@@ -21,6 +21,8 @@ from image_correction.audit_receipt import (
     AUDIT_UNSUPPORTED,
     AuditExecutionReceiptV2,
     AuditReceiptError,
+    HistoricalAuditReceiptError,
+    audit_receipt_view,
     configured_audit_identity,
     parse_audit_receipt,
     planner_evidence_source,
@@ -69,8 +71,8 @@ from tests.unit import audit_provider_rig
 from tests.unit.audit_provider_rig import cloud_invocation, prompt_digest
 from tests.unit.claude_fixtures import image
 from tests.unit.gemini_edit_rig import make_edit_rig
-from tests.unit.test_audit_receipt_binding import made
-from tests.unit.test_cloud_audit_service import EDIT_REPLY, ONE_WRONG
+from tests.unit.test_audit_receipt_binding import altered_sent_hash, made
+from tests.unit.test_cloud_audit_service import EDIT_REPLY, ONE_WRONG, in_long_directory
 from tests.unit.test_generation_enhancement import attachment
 from tests.unit.test_observation_audit import ledger, observations
 from tests.unit.test_openai_requirement_provider import (
@@ -305,6 +307,30 @@ def test_source_audit_and_proposal_bind_the_actual_receipt(
         verify_audit_receipt(
             configured.project_paths, forged, invocation.request.output_dir, expected=expected
         )
+    for moved in ("nothing", "reply", "record"):
+        altered = altered_sent_hash(tmp_path, receipt.model_dump(mode="json"), 1, moved)
+        assert audit_receipt_view(altered).picture_evidence == "bound"
+        with pytest.raises(AuditReceiptError):
+            verify_audit_receipt(
+                configured.project_paths, altered, invocation.request.output_dir, expected=expected
+            )
+
+
+def test_an_openai_audit_whose_replies_cannot_be_stored_makes_no_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invocation = replace(cloud_invocation(tmp_path), trusted_requirement_ledger=ledger(tagged=True))
+    configured = resolved(tmp_path, audit=invocation, chat=False)
+    monkeypatch.setattr(SecretLoader, "load", lambda *_: pytest.fail("credential read"))
+    calls = mock_sdk(monkeypatch, [])
+    with (
+        _runtime(configured, monkeypatch) as runtime,
+        pytest.raises(AuditExecutionError) as refused,
+    ):
+        runtime.auditor.audit(in_long_directory(invocation))
+    assert refused.value.code == "raw-response-path-unavailable" and not calls
+    provider = role_provider(configured, "prompt_enhancement", "generate")
+    assert provider._ledger.capacity().remaining_calls == 500
 
 
 @pytest.mark.parametrize("provider", ["local", "gemini"])
@@ -335,10 +361,16 @@ def test_historical_receipt_stored_form_is_identical(
     )
     monkeypatch.setattr(audit_provider_rig, "image", lambda **_: source)
     existing = made("claude", tmp_path)
-    assert existing.verify(receipt) == existing.verify()
     assert receipt.model_dump_json().encode() == stored
     assert isinstance(receipt, AuditExecutionReceiptV2)
     assert isinstance(existing.receipt, AuditExecutionReceiptV2)
+    for historical, generated in zip(receipt.calls, existing.receipt.calls, strict=True):
+        reply = tmp_path / generated.response_artifact_relative_path
+        (tmp_path / historical.response_artifact_relative_path).write_bytes(reply.read_bytes())
+    # It still reads, and its replies are intact, but its pictures have no proof.
+    assert existing.verify().picture_evidence == "bound"
+    with pytest.raises(HistoricalAuditReceiptError):
+        existing.verify(receipt)
     for historical, generated in zip(receipt.calls, existing.receipt.calls, strict=True):
         # The rig creates fresh call IDs for each execution.
         assert generated.request_sha256 == historical.request_sha256

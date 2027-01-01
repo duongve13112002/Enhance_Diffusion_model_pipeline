@@ -7,6 +7,7 @@ and the SQLite ledger are real. Nothing here is live evidence.
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import hashlib
 import json
@@ -30,6 +31,7 @@ from image_correction.audit_receipt import GeneratedSourceProof, LiveGeneratedSo
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings, load_profile_yaml
 from image_correction.count_source import (
     OPENAI_CROSS_CHECK,
+    CounterPicture,
     CountSourceRecord,
     SourceCounterIdentity,
     relative_count_method,
@@ -45,7 +47,7 @@ from image_correction.count_source_counter import (
 )
 from image_correction.openai_source_counter import OpenAISourceCounter, SourceCountCodec
 from image_correction.openai_vlm_ledger import OpenAILedger
-from image_correction.openai_vlm_provider import transfer_receipt
+from image_correction.openai_vlm_provider import OpenAIVlmProvider, transfer_receipt
 from image_correction.openai_vlm_settings import (
     ATTESTING_ROLES,
     SOURCE_COUNT_STAGE,
@@ -55,6 +57,7 @@ from image_correction.openai_vlm_settings import (
 )
 from image_correction.profile_overlay import merge_overlay
 from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
+from image_correction.secrets import SecretLoader
 from image_correction.vlm_providers import ProviderImage, ProviderRequest
 from tests.support.counter_handoff import (
     HandoffClock,
@@ -75,6 +78,7 @@ from tests.unit.test_openai_visual_verifier import (  # noqa: F401  (credential_
     raw_profile,
 )
 from tests.unit.test_openai_vlm import mock_sdk
+from tests.unit.test_rotated_picture_checks import assert_upright, photo, unturnable
 from tests.unit.test_support_preview_operator import SamDouble
 
 pytestmark = pytest.mark.usefixtures("no_network", "credential_double")
@@ -223,6 +227,65 @@ def test_a_reply_of_another_model_is_no_count(
     mock_sdk(monkeypatch, [other, reply(False, {"count": 2})])
     records = ask(profile)
     assert statuses(records) == ["counter_failed", "counted"] and records[0].count is None
+
+
+@pytest.mark.parametrize("chat", [False, True], ids=["responses", "chat"])
+def test_a_rotated_source_is_sent_upright_and_its_record_keeps_both_hashes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chat: bool
+) -> None:
+    data = photo(6)
+    profile = deployed(tmp_path, counter_profile(chat=chat), {ORIGINAL: granted(data)})
+    calls = mock_sdk(monkeypatch, [reply(chat, {"count": 3}), reply(chat, {"count": 5})], chat=chat)
+    (record,) = ask(profile, picture(data), targets=TARGETS[:1])
+    parts = (calls[0]["messages"] if chat else calls[0]["input"])[-1]["content"]
+    (url,) = [
+        part["image_url"]["url"] if chat else part["image_url"]
+        for part in parts
+        if part["type"] in {"image_url", "input_image"}
+    ]
+    sent = base64.b64decode(url.partition(",")[2])
+    assert_upright(sent, 6)
+    assert (record.status, record.count) == ("counted", 3)
+    assert record.counter_picture == CounterPicture(
+        original_sha256=hashlib.sha256(data).hexdigest(),
+        transfer_sha256=hashlib.sha256(sent).hexdigest(),
+    )
+    # The ledger row keeps no picture digest, so nothing proves the earlier answer's picture.
+    (again,) = ask(profile, picture(data), targets=TARGETS[:1], prior=(record,))
+    assert (again.reused, again.count, len(calls), debits(profile)) == (False, 5, 2, 2)
+
+
+@pytest.mark.parametrize("kind", ["broken-pixels", "conflicting-exif"])
+def test_a_source_that_cannot_be_turned_is_refused_before_key_call_and_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    data, _ = unturnable(kind)
+    profile = deployed(tmp_path, counter_profile(), {ORIGINAL: granted(data)})
+    keys: list[Any] = []
+    monkeypatch.setattr(SecretLoader, "load", lambda *args: keys.append(args))
+    calls = mock_sdk(monkeypatch, [])
+    assert statuses(ask(profile, picture(data))) == ["counter_refused"] * 2
+    with closing(sqlite3.connect(source_ledger(profile).path)) as db:
+        rows = db.execute("SELECT state FROM openai_attempts").fetchall()
+    assert keys == calls == rows == []
+
+
+@pytest.mark.parametrize("shown", [(), ({"original_sha256": "9" * 64},)])
+def test_an_answer_whose_transport_does_not_prove_its_source_is_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shown: tuple[Any, ...]
+) -> None:
+    profile = deployed(tmp_path, counter_profile())
+    mock_sdk(monkeypatch, [reply(False, {"count": 3})])
+    complete = OpenAIVlmProvider.complete
+
+    async def unproven(self: OpenAIVlmProvider, *args: Any, seen: Any, **options: Any) -> Any:
+        answer = await complete(self, *args, seen=seen, **options)
+        seen.image_transfers = shown
+        return answer
+
+    monkeypatch.setattr(OpenAIVlmProvider, "complete", unproven)
+    (record,) = ask(profile, targets=TARGETS[:1])
+    assert (record.status, record.count, record.counter_picture) == ("counter_failed", None, None)
 
 
 def timed(
@@ -437,8 +500,6 @@ def test_a_two_second_reply_fits_the_five_second_call_after_a_four_second_handof
 def test_setup_time_is_charged_to_the_job_and_not_to_the_call_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: float, expected: float
 ) -> None:
-    from image_correction.openai_vlm_provider import OpenAIVlmProvider
-
     left: list[float] = []
 
     async def complete(self: OpenAIVlmProvider, *_: Any, deadline: float, **__: Any) -> None:
@@ -529,8 +590,6 @@ def test_the_configured_cap_stops_every_later_target(
 def test_the_configured_timeout_bounds_the_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from image_correction.openai_vlm_provider import OpenAIVlmProvider
-
     left: list[float] = []
 
     async def complete(self: OpenAIVlmProvider, *_: Any, deadline: float, **__: Any) -> None:

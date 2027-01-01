@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from image_correction.audit_receipt import AuditReceiptView
+from image_correction.audit_receipt import AuditReceiptView, PictureEvidence
 from image_correction.reviewed_placement import placement_replies_bound
 
 MODEL = "cloud-model"
@@ -24,6 +24,7 @@ def view(
     answering: tuple[str, ...] | None = None,
     protocol: str | None = "observation_first_v1",
     model: str = MODEL,
+    pictures: PictureEvidence | None = "bound",
 ) -> AuditReceiptView:
     return AuditReceiptView(
         provider_id="claude",
@@ -39,11 +40,19 @@ def view(
         answering_models=(answering if answering is not None else (model,) * len(stages))
         if protocol is not None
         else (),
+        picture_evidence=pictures if protocol is not None else None,
     )
 
 
 def test_a_receipt_whose_placement_calls_are_the_stored_replies_is_bound() -> None:
     assert placement_replies_bound(view(), PLACED)
+
+
+@pytest.mark.parametrize("pictures", ["historical", "mismatched", None])
+def test_a_cloud_receipt_without_proven_pictures_is_refused(
+    pictures: PictureEvidence | None,
+) -> None:
+    assert not placement_replies_bound(view(pictures=pictures), PLACED)
 
 
 @pytest.mark.parametrize(

@@ -51,6 +51,7 @@ from image_correction.audit_receipt import (
     audit_receipt_view,
     bind_audit_receipt,
     bind_user_reference_audit,
+    require_picture_evidence,
 )
 from image_correction.audit_service import (
     AuditExecution,
@@ -2912,6 +2913,7 @@ def bind_placement_receipt(
             or any(model != receipt.model_id for model in receipt.answering_models)
         ):
             raise AuditReceiptError("placement receipt does not match the job binding")
+        require_picture_evidence(receipt)
         return
     bind_audit_receipt(
         receipt,

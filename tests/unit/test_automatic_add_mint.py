@@ -24,7 +24,10 @@ from image_correction.audit_receipt import (
     STAGE_PLACEMENT,
     AuditCallRecord,
     AuditExecutionReceiptV2,
+    AuditImageTransfer,
+    audit_picture_proof,
     audit_receipt_view,
+    stored_reply_locator,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.auto_reference_artifacts import StoredReply, purge_and_report, store_replies
@@ -417,6 +420,7 @@ def _setup_auto_reference_minted(
     provider: str = "local",
     store_reply: bool = True,
     locator_override: str | None = None,
+    picture_record: str = "proven",
     include_auto_references: bool = True,
     store_bundle_artifacts: bool = True,
 ) -> tuple[Minted, Any]:
@@ -520,12 +524,38 @@ def _setup_auto_reference_minted(
             )
     reply_content = json.dumps(evidence.reply_payload)
     reply_sha = hashlib.sha256(reply_content.encode("utf-8")).hexdigest()
-    if store_reply:
-        store_replies(
-            minted.store,
-            minted.job_id,
-            (StoredReply(stage="placement", sha256=reply_sha, content=reply_content),),
+    picture = AuditImageTransfer(
+        label="SOURCE",
+        image_id="source",
+        original_sha256=request.source_sha256,
+        transfer_sha256=request.source_sha256,
+        **{
+            f"{side}_{size}": value
+            for side in ("original", "transfer")
+            for size, value in (("bytes", len(fx.source_bytes)), ("width", 8), ("height", 8))
+        },
+    )
+    proof = (
+        audit_picture_proof(
+            provider_id="claude",
+            stage=STAGE_PLACEMENT,
+            index=1,
+            call_id_sha256="1" * 64,
+            request_sha256="2" * 64,
+            response_sha256=reply_sha,
+            image_transfers=(picture,),
         )
+        if provider == "claude"
+        else None
+    )
+    if picture_record == "older":
+        proof = None
+    elif picture_record == "changed":
+        picture = picture.model_copy(update={"transfer_sha256": "9" * 64})
+    if store_reply:
+        stored_proof = None if picture_record == "unproven-reply" else proof
+        reply = StoredReply("placement", reply_sha, reply_content, picture_proof=stored_proof)
+        store_replies(minted.store, minted.job_id, (reply,))
     roster = (request.source_sha256, *built.blobs.keys())
     if provider == "claude":
         from image_correction.auto_reference_synthesis import read_plan_texts
@@ -549,7 +579,7 @@ def _setup_auto_reference_minted(
                 model_writer=ReaderIdentity("claude", model_id),
                 reference_roster=roster,
             )
-        locator = locator_override or f"auto-reference-reply/01-{reply_sha}"
+        locator = locator_override or stored_reply_locator(1, reply_sha, proof)
         receipt_obj: Any = AuditExecutionReceiptV2(
             provider_id="claude",
             evidence_source="claude_live",
@@ -569,6 +599,7 @@ def _setup_auto_reference_minted(
                     response_artifact_relative_path=locator,
                     answering_model_id=model_id,
                     identity_verified=True,
+                    image_transfers=(picture,),
                 ),
             ),
         )
@@ -699,6 +730,58 @@ async def test_path_b_auto_reference_mint_and_material_resolution_succeed(
         assert material is not None and material.bundle is not None
         assert material.bundle.bundle_sha256 == built.bundle.bundle_sha256
         assert set(material.blobs) == set(built.blobs)
+    finally:
+        await minted.runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("picture_record", ["older", "changed", "unproven-reply"])
+async def test_a_cloud_placement_without_proven_pictures_is_not_selected(
+    tmp_path: Path,
+    project_tmp: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    picture_record: str,
+) -> None:
+    minted, _ = _setup_auto_reference_minted(
+        tmp_path,
+        project_tmp,
+        project_root,
+        monkeypatch,
+        provider="claude",
+        picture_record=picture_record,
+    )
+    try:
+        settled = minted.settle()
+        assert settled.state is CorrectionJobState.FAILED
+        assert settled.reason_code == "automatic_add_proposal_invalid"
+    finally:
+        await minted.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_the_mint_itself_refuses_a_stored_reply_without_its_picture_proof(
+    tmp_path: Path, project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    minted, _ = _setup_auto_reference_minted(
+        tmp_path,
+        project_tmp,
+        project_root,
+        monkeypatch,
+        provider="claude",
+        picture_record="unproven-reply",
+    )
+    try:
+        with monkeypatch.context() as selection:
+            # Lifted while the job settles only, so the refusal below comes from the mint.
+            for earlier in ("automatic_placement", "reviewed_authorizations"):
+                selection.setattr(
+                    f"image_correction.{earlier}.verify_placement_pictures", lambda *_: None
+                )
+            assert minted.settle().state is CorrectionJobState.AWAITING_PLAN_REVIEW
+        with pytest.raises(AutomaticRefusal) as raised:
+            minted.mint(SamDouble(count=1))
+        assert raised.value.gate_id == "G36"
     finally:
         await minted.runtime.close()
 

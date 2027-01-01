@@ -15,7 +15,12 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
 
 from .audit_receipt import LiveGeneratedSource
-from .count_source import CountSourceRecord, CountSourceStatus, SourceCounterIdentity
+from .count_source import (
+    CountSourceRecord,
+    CountSourceStatus,
+    SourceCounterIdentity,
+    counter_picture,
+)
 from .count_source_counter import (
     _SOURCE_LABEL,
     _SYSTEM_TEXT,
@@ -232,6 +237,7 @@ class OpenAISourceCounter:
         if attempt > 0:
             id_parts += (f"attempt-{attempt}",)
         image = ProviderImage(_SOURCE_LABEL, source.media_type, source.data)
+        seen = ReplyCapture()
 
         async def call() -> Any:
             provider = self._provider
@@ -261,7 +267,7 @@ class OpenAISourceCounter:
                 job_id=job_id,
                 deadline=_handoff_deadline(deadline_monotonic, self._timeout, self._monotonic),
                 role_cap=self._max_calls_per_job,
-                seen=ReplyCapture(),
+                seen=seen,
                 # The transport asks the first before its send, the ledger the second before
                 # its debit.
                 is_active=active,
@@ -284,6 +290,9 @@ class OpenAISourceCounter:
             return record(target, "counter_failed")
         if not active() or reply.identity_verified is not True:
             return record(target, "counter_failed")
+        picture = counter_picture(seen.image_transfers, source_sha256=source.sha256)
+        if picture is None:
+            return record(target, "counter_failed")
         try:
             count = parse_source_count(
                 # The transport already capped these bytes.
@@ -291,7 +300,15 @@ class OpenAISourceCounter:
             )
         except Exception:
             return record(target, "counter_failed", response_sha256=reply.sha256)
-        return record(target, _answered(count), count=count, response_sha256=reply.sha256)
+        return record(
+            target, _answered(count), count=count, response_sha256=reply.sha256, picture=picture
+        )
+
+    def picture_held(self, record: CountSourceRecord) -> bool:
+        # The OpenAI ledger row holds the reply digest but no picture digest, so it cannot prove
+        # the picture of an earlier count: the target is asked again within the configured caps.
+        del record
+        return False
 
 
 def openai_source_counter_from_settings(

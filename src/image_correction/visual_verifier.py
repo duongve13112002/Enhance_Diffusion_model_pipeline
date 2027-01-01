@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import re
 import time
@@ -12,6 +13,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal, NamedTuple, Self, cast, get_args
 
+from PIL import Image
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -34,16 +36,11 @@ from image_correction.auto_reference_access import (
     refuse_direct_read,
     verify_material,
 )
-from image_correction.claude_call_ledger import ClaudeNamedEditSlotReservedError
-from image_correction.claude_capabilities import (
-    ClaudeSetupError,
-    ClaudeSpatialEvidenceError,
-    refuse_noncanonical_spatial_exif,
-)
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
-from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_headers import read_encoded_image_header, read_image_orientation
 from image_correction.image_transfer import IMAGE_TRANSFER_CODES
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.language_fields import CountReading as FieldCountReading
@@ -1254,67 +1251,44 @@ class VisualVerifier:
     ) -> None:
         """Refuse a Claude call before any image is read for geometry or sent.
 
-        Claude must reject before the common header reader computes oriented geometry; no
-        spatial evidence is rotated or read through an A3 bypass, and a guarded automatic
-        reference is never handed to the cloud.
+        A rotated image passes: the client turns it upright and every coordinate is in the
+        displayed frame. A guarded automatic reference is never handed to the cloud.
         """
 
         if allow_cloud is not True:
             raise VisualVerifierError(
                 "claude_cloud_not_allowed", "Request policy forbids cloud verification."
             )
-        try:
-            spatial_images: list[ImagePayload] = []
-            for image in images:
-                if isinstance(image, AutomaticReferenceImage):
-                    raise VisualVerifierError(
-                        "claude_automatic_reference_not_qualified",
-                        "Claude automatic-reference verification is not qualified.",
-                    )
-                spatial_images.append(image)
-            for spatial in spatial_images:
-                refuse_noncanonical_spatial_exif(spatial.data)
-        except ClaudeSpatialEvidenceError as error:
-            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
-        except ClaudeNamedEditSlotReservedError as error:
-            raise VisualVerifierError(
-                "claude_request_refused", "The named slot is already reserved.", reason=error.code
-            ) from None
-        except ClaudeSetupError:
-            raise VisualVerifierError(
-                "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."
-            ) from None
+        for image in images:
+            if isinstance(image, AutomaticReferenceImage):
+                raise VisualVerifierError(
+                    "claude_automatic_reference_not_qualified",
+                    "Claude automatic-reference verification is not qualified.",
+                )
+            if not _orientation_is_valid(image.data):
+                raise VisualVerifierError(
+                    "claude_spatial_image_invalid", "Claude spatial image metadata is invalid."
+                )
 
     def _gemini_preflight(
         self, allow_cloud: bool, images: Sequence[ImagePayload | AutomaticReferenceImage]
     ) -> None:
-        """Refuse a Gemini call before any image is sent, as the Claude preflight does.
-
-        ``fit_encoded_image`` forwards an image that fits the transfer bounds byte for byte, EXIF
-        orientation tag included, while the verifier's geometry is the oriented one; only a
-        re-encode applies ``exif_transpose``. Whether the model honours the tag is not
-        established, so a non-canonical orientation is refused instead of being judged against
-        the wrong geometry. A guarded automatic reference is never handed to the cloud.
-        """
+        """Refuse a Gemini call before any image is sent, as the Claude preflight does."""
 
         if allow_cloud is not True:
             raise VisualVerifierError(
                 "gemini_cloud_not_allowed", "Request policy forbids cloud verification."
             )
-        try:
-            for image in images:
-                if isinstance(image, AutomaticReferenceImage):
-                    raise VisualVerifierError(
-                        "gemini_automatic_reference_not_qualified",
-                        "Gemini automatic-reference verification is not qualified.",
-                    )
-                refuse_noncanonical_spatial_exif(image.data)
-        except ClaudeSpatialEvidenceError as error:
-            raise VisualVerifierError("gemini_spatial_exif_not_canonical", str(error)) from None
-        except ClaudeSetupError:
-            raise VisualVerifierError(
-                "gemini_spatial_image_invalid", "Gemini spatial image metadata is invalid."
-            ) from None
+        for image in images:
+            if isinstance(image, AutomaticReferenceImage):
+                raise VisualVerifierError(
+                    "gemini_automatic_reference_not_qualified",
+                    "Gemini automatic-reference verification is not qualified.",
+                )
+            if not _orientation_is_valid(image.data):
+                raise VisualVerifierError(
+                    "gemini_spatial_image_invalid", "Gemini spatial image metadata is invalid."
+                )
 
     async def _send(
         self, call: VisualVerifierCall, timeout: float, deadline_monotonic: float | None
@@ -1345,13 +1319,7 @@ class VisualVerifier:
             except Exception as error:
                 if (
                     retries_left < 1
-                    or isinstance(
-                        error,
-                        ClaudeSpatialEvidenceError
-                        | WindowRefusedError
-                        | ClaudeSetupError
-                        | TimeoutError,
-                    )
+                    or isinstance(error, WindowRefusedError | ClaudeSetupError | TimeoutError)
                     or failure_reason(error) != TRANSPORT_ERROR_REASON
                 ):
                     raise
@@ -1376,8 +1344,6 @@ class VisualVerifier:
             raw = await self._send(call, timeout, deadline_monotonic)
         except asyncio.CancelledError:
             raise
-        except ClaudeSpatialEvidenceError as error:
-            raise VisualVerifierError("claude_spatial_exif_not_canonical", str(error)) from None
         except WindowRefusedError as error:
             # A window-bound transport of another provider refused the call before anything was
             # sent (decision 526): the same closed code and reason as the Claude arm's.
@@ -1482,7 +1448,7 @@ class VisualVerifier:
 
         Allowlist: only the observation-first protocol, on the local Qwen provider or on the
         labelled Claude escalation (preflighted like an edit verification: cloud policy, no
-        guarded automatic reference, canonical spatial EXIF). The full-payload V06 prompt
+        guarded automatic reference, a valid orientation). The full-payload V06 prompt
         speaks of an edit, so it refuses instead of judging a generated image by an edit
         prompt.
         """
@@ -2142,6 +2108,17 @@ def observation_prompt(
             bound_constraints=bool(constraints),
         ),
     )
+
+
+def _orientation_is_valid(data: bytes) -> bool:
+    """Whether the encoded bytes name one displayed orientation; reads the header only."""
+
+    try:
+        with Image.open(io.BytesIO(data)) as opened:
+            read_image_orientation(data, opened)
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return False
+    return True
 
 
 def _attachments(request: VisualVerificationRequest) -> tuple[VisualImageAttachment, ...]:

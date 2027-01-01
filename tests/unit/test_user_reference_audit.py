@@ -443,7 +443,8 @@ def test_optional_generation_samples_do_not_expand_cloud_audit_transport(project
     assert invoked.has_reference_images and len(invoked.images) == 3
     assert all(len(_wire_images("claude", call)) == 1 for call in cloud.sdk_calls())
     assert execution.audit_receipt is not None
-    assert all(call.image_transfers is None for call in execution.audit_receipt.calls)
+    for shown in _receipt_transfers(execution):
+        assert [item.label for item in shown] == ["SOURCE"]
 
 
 def test_ambiguous_reference_role_does_not_create_an_edit_or_noop(project_tmp: Path) -> None:

@@ -7,16 +7,28 @@ audit feature is the same code for every provider and differs only in what the r
 
 from __future__ import annotations
 
+import ast
 import json
+import os
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier, Event, local
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
+from image_correction import audit_service
 from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
     ConfiguredAuditIdentity,
+    audit_artifact_name,
+    audit_picture_record_name,
+    longest_audit_artifact_name,
     verify_audit_receipt,
 )
 from image_correction.audit_reply_failure import AuditReplyCapture
@@ -27,6 +39,7 @@ from image_correction.audit_service import (
     execution_audit_receipt,
 )
 from image_correction.observation_audit import assemble_audit_plan, parse_observations
+from image_correction.orchestration import ArtifactRecord, ArtifactRegistry
 from image_correction.paths import ProjectPaths
 from tests.support.audit_kinds import COMMITTED_AUDIT_NA_KINDS
 from tests.support.network_guard import no_network  # noqa: F401
@@ -64,6 +77,7 @@ EDIT_REPLY = {
     }
 }
 CAPTURE_DIRECTORY = "runs/audit-failure-capture"
+OVERLAP_TIMEOUT = 30.0  # test-only hang bound
 
 
 def identity(audit: CloudAudit) -> ConfiguredAuditIdentity:
@@ -299,26 +313,312 @@ def test_a_disabled_capture_writes_nothing(provider: str, tmp_path: Path) -> Non
 @pytest.mark.parametrize("provider", PROVIDERS)
 def test_a_second_audit_is_a_second_paid_call(provider: str, tmp_path: Path) -> None:
     audit, _, first = run(provider, tmp_path, [observations(*ALL_MET)])
-    # The same prompt in another request: the registry refuses a repeated request id by design.
     second = audit.service.audit(cloud_invocation(tmp_path, name="audit-2"))
 
     assert audit_ledger_row_count(audit) == 2
     assert v2(first).calls[0].call_id_sha256 != v2(second).calls[0].call_id_sha256
 
 
-@pytest.mark.parametrize("orientation", [2, 3, 6, 8])
-def test_claude_refuses_a_non_canonical_spatial_exif_before_spend(
-    orientation: int, tmp_path: Path
+def stored_files(root: Path, invoked: AuditInvocation) -> set[str]:
+    found = (root / invoked.request.output_dir).rglob("*")
+    return {item.name for item in found if item.is_file()}
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_repeated_job_and_reply_keeps_one_artifact_and_proves_both_audits(
+    provider: str, tmp_path: Path
+) -> None:
+    replies = [observations(*ONE_WRONG), EDIT_REPLY, observations(*ONE_WRONG), EDIT_REPLY]
+    audit, invoked, first = run(provider, tmp_path, replies)
+    before = stored_files(tmp_path, invoked)
+    second = audit.service.audit(invoked)
+
+    assert second.raw_response_artifacts == first.raw_response_artifacts
+    registry: Any = audit.service._artifacts
+    held = registry.for_job(invoked.request.request_id)
+    assert held == first.raw_response_artifacts and len({item.artifact_id for item in held}) == 2
+    # The repeat is two paid calls with their own ids, so it adds their two picture records only.
+    added = stored_files(tmp_path, invoked) - before
+    assert len(added) == 2 and all(name.startswith("pictures-") for name in added)
+    for execution in (first, second):
+        assert verified(audit, invoked, v2(execution)).picture_evidence == "bound"
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_overlapping_publication_of_two_identical_replies(
+    provider: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invoked = replace(
+        cloud_invocation(tmp_path), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
+    audit = cloud_audit(
+        provider, tmp_path, [json.dumps(observations(*ALL_MET))], "observation_first_v1", invoked
+    )
+    service = audit.service
+    worker = local()
+    first_paid = Event()
+    both_paid = Barrier(2, timeout=OVERLAP_TIMEOUT)
+    first_snapshot = Event()
+    competitor_at_registry = Event()
+
+    class InterleavingRegistry(ArtifactRegistry):
+        @contextmanager
+        def publication(self) -> Iterator[None]:
+            if getattr(worker, "publishing", False) and not worker.first:
+                competitor_at_registry.set()
+            with super().publication():
+                yield
+
+        def for_job(self, job_id: str) -> tuple[ArtifactRecord, ...]:
+            held = super().for_job(job_id)
+            if getattr(worker, "publishing", False):
+                if worker.first:
+                    first_snapshot.set()
+                    assert competitor_at_registry.wait(OVERLAP_TIMEOUT)
+                else:
+                    # With a split lookup and register, force both callers to see the empty index.
+                    competitor_at_registry.set()
+            return held
+
+    registry = InterleavingRegistry()
+    monkeypatch.setattr(service, "_artifacts", registry)
+    persist = service._persist_raw_responses
+
+    def overlap(*args: Any, **kwargs: Any) -> tuple[ArtifactRecord, ...]:
+        if worker.first:
+            first_paid.set()
+        both_paid.wait()
+        if not worker.first:
+            assert first_snapshot.wait(OVERLAP_TIMEOUT)
+        worker.publishing = True
+        return persist(*args, **kwargs)
+
+    def perform(*, first: bool) -> AuditExecution:
+        worker.first = first
+        return service.audit(invoked)
+
+    monkeypatch.setattr(service, "_persist_raw_responses", overlap)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(perform, first=True)
+        assert first_paid.wait(OVERLAP_TIMEOUT)
+        second = pool.submit(perform, first=False)
+        executions = (first.result(timeout=OVERLAP_TIMEOUT), second.result(timeout=OVERLAP_TIMEOUT))
+
+    assert len(audit.sdk_calls()) == audit_ledger_row_count(audit) == 2
+    (artifact,) = registry.for_job(invoked.request.request_id)
+    receipts = [v2(execution) for execution in executions]
+    assert receipts[0].calls[0].call_id_sha256 != receipts[1].calls[0].call_id_sha256
+    for execution, receipt in zip(executions, receipts, strict=True):
+        assert execution.raw_response_artifacts == (artifact,)
+        assert verified(audit, invoked, receipt).picture_evidence == "bound"
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_reply_id_held_by_another_artifact_is_refused_without_a_new_file(
+    provider: str, tmp_path: Path
+) -> None:
+    audit, invoked, first = run(
+        provider, tmp_path, [observations(*ALL_MET), observations(*ALL_MET)]
+    )
+    service: Any = audit.service
+    (artifact,) = first.raw_response_artifacts
+    other = artifact.relative_path.replace("observations-", "placement-")
+    service._artifacts = ArtifactRegistry()
+    service._artifacts.register(replace(artifact, relative_path=other))
+    before = stored_files(tmp_path, invoked)
+    with pytest.raises(AuditExecutionError) as refused:
+        service.audit(invoked)
+    assert refused.value.code == "raw-response-path-conflict"
+    assert stored_files(tmp_path, invoked) == before
+
+
+def in_long_directory(invoked: AuditInvocation, last: int = 99) -> AuditInvocation:
+    """The reviewer's approved run directory: ``runs/`` and twenty segments, 2,004 characters."""
+
+    directory = "runs/" + "/".join(["d" * 99] * 19 + ["d" * last])
+    assert len(directory) == 1_905 + last
+    return replace(invoked, request=invoked.request.model_copy(update={"output_dir": directory}))
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_an_audit_whose_replies_cannot_be_stored_makes_no_call(
+    provider: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invoked = in_long_directory(cloud_invocation(tmp_path))
+    audit = cloud_audit(
+        provider, tmp_path, [json.dumps(observations(*ALL_MET))], "observation_first_v1", invoked
+    )
+    # The client context is what reads the key.
+    service: Any = audit.service
+    monkeypatch.setattr(service, "_client_context", lambda: pytest.fail("client opened"))
+    with pytest.raises(AuditExecutionError) as refused:
+        service.audit(invoked)
+    assert refused.value.code == "raw-response-path-unavailable"
+    assert not audit.sdk_calls() and audit.ledger_rows() == []
+    assert not (tmp_path / "runs" / ("d" * 99)).exists()
+
+
+@pytest.mark.parametrize("collision", ["staging", "target"])
+def test_a_probe_cleans_up_only_paths_it_created(
+    collision: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invoked = cloud_invocation(tmp_path)
+    audit = cloud_audit("claude", tmp_path, ["{}"], "observation_first_v1", invoked)
+    service = audit.service
+    directory = tmp_path / invoked.request.output_dir / "vlm"
+    partial = directory / "peer.part"
+    probe_names: list[Path] = []
+
+    def staging_name(target: Path) -> Path:
+        probe_names.append(target)
+        return partial
+
+    monkeypatch.setattr(audit_service, "_staging_path", staging_name)
+    monkeypatch.setattr(service, "_client_context", lambda: pytest.fail("client opened"))
+    service._require_storable_replies(invoked.request)
+    (probe_target,) = probe_names
+    assert not directory.exists()
+
+    directory.mkdir()
+    peer = partial if collision == "staging" else probe_target
+    original = b"other writer's evidence"
+    peer.write_bytes(original)
+    with pytest.raises(AuditExecutionError) as refused:
+        service.audit(invoked)
+
+    assert refused.value.code == "raw-response-path-unavailable"
+    assert audit.sdk_calls() == [] and audit.ledger_rows() == []
+    assert tuple(directory.iterdir()) == (peer,)
+    assert peer.read_bytes() == original
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("call", ["audit", "full_plan", "region", "route", "count"])
+def test_every_cloud_audit_operation_checks_its_own_paths_before_the_client(
+    provider: str, call: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Each namespace has another depth, so each is checked with the names it would write.
+    protocol = "full_audit_plan_v06" if call == "full_plan" else "observation_first_v1"
+    invoked = cloud_invocation(tmp_path)
+    audit = cloud_audit(provider, tmp_path, ["{}"], protocol, invoked)
+    service: Any = audit.service
+    wanted = {
+        "audit": {},
+        "full_plan": {},
+        "region": {"region_attempt": 1},
+        "route": {"route_index": 1},
+        "count": {"namespace": "count-removal-" + "0" * 32},
+    }[call]
+    directory, _ = service._response_namespace(
+        invoked.request,
+        **{"route_index": None, "namespace": None, "region_attempt": None, **wanted},
+    )
+    real_open = os.open
+    probed: list[Path] = []
+
+    def refuse_staging(path: Any, *args: Any, **kwargs: Any) -> int:
+        if str(path).endswith(".part"):
+            probed.append(Path(path))
+            raise OSError("the file system refuses this path length")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("image_correction.audit_service.os.open", refuse_staging)
+    with pytest.raises(AuditExecutionError) as refused:
+        service._require_storable_replies(invoked.request, **wanted)
+    assert refused.value.code == "raw-response-path-unavailable"
+    (probe,) = probed
+    assert probe.parent == directory and not directory.exists()
+
+
+@settings(max_examples=200)
+@given(
+    stage=st.sampled_from(
+        [
+            "full_audit",
+            "observations",
+            "edit_proposals",
+            "placement",
+            "count_selection",
+            "schema_repair",
+        ]
+    ),
+    index=st.integers(min_value=1, max_value=999_999),
+    digest=st.text("0123456789abcdef", min_size=64, max_size=64),
+)
+def test_property_no_stored_name_is_longer_than_the_checked_one(
+    stage: str, index: int, digest: str
+) -> None:
+    checked = len(longest_audit_artifact_name())
+    name = audit_artifact_name(stage, index, digest)
+    assert len(audit_picture_record_name(digest)) < len(name) <= checked
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_the_receipt_path_limit_is_checked_to_the_character(
+    provider: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invoked = cloud_invocation(tmp_path)
+    audit = cloud_audit(provider, tmp_path, ["{}"], "observation_first_v1", invoked)
+    service: Any = audit.service
+    # Only the receipt field is under test: whether this machine can hold such a path is not.
+    monkeypatch.setattr(service, "_create_response_directory", lambda _directory, _created: None)
+    probed: list[Path] = []
+
+    def record_validated_target(target: Path, _content: bytes, *, probe: bool) -> None:
+        assert probe
+        probed.append(target)
+
+    monkeypatch.setattr(service, "_write_private_file_once", record_validated_target)
+    last = 2_048 - 1_905 - len("/vlm/") - len(longest_audit_artifact_name())
+    service._require_storable_replies(in_long_directory(invoked, last).request)
+    with pytest.raises(AuditExecutionError) as refused:
+        service._require_storable_replies(in_long_directory(invoked, last + 1).request)
+    assert refused.value.code == "raw-response-path-unavailable"
+    assert len(probed) == 1
+
+
+def test_every_client_opening_of_the_audit_service_follows_the_path_check() -> None:
+    tree = ast.parse(Path(audit_service.__file__).read_text(encoding="utf-8"))
+
+    def calls(node: ast.AST, name: str) -> list[int]:
+        return [
+            item.lineno
+            for item in ast.walk(node)
+            if isinstance(item, ast.Call)
+            and isinstance(item.func, ast.Attribute)
+            and item.func.attr == name
+        ]
+
+    opened = {
+        item.name: (calls(item, "_require_storable_replies"), calls(item, "_client_context"))
+        for item in ast.walk(tree)
+        if isinstance(item, ast.FunctionDef) and calls(item, "_client_context")
+    }
+    assert set(opened) == {
+        "audit",
+        "_audit_observation_first",
+        "replan_region",
+        "replan_placement",
+        "select_count_removal",
+    }
+    for checked, client in opened.values():
+        assert len(checked) == len(client) == 1 and checked[0] < client[0]
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("orientation", [0, 9])
+def test_an_invalid_orientation_is_refused_before_spend(
+    provider: str, orientation: int, tmp_path: Path
 ) -> None:
     invoked = cloud_invocation(tmp_path, orientation=orientation)
     audit = cloud_audit(
-        "claude", tmp_path, [json.dumps(observations(*ALL_MET))], "observation_first_v1", invoked
+        provider, tmp_path, [json.dumps(observations(*ALL_MET))], "observation_first_v1", invoked
     )
 
     with pytest.raises(AuditExecutionError) as refused:
         audit.service.audit(invoked)
 
-    assert refused.value.code == "audit_spatial_exif_not_canonical"
+    assert refused.value.code == "audit_image_unreadable"
     assert not audit.sdk_calls() and audit.ledger_rows() == []
 
 

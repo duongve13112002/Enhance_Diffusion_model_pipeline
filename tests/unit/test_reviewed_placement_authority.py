@@ -62,6 +62,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.technical_verifier import TechnicalVerificationReport
 from tests.support.module_view import ModuleView
+from tests.unit.audit_provider_rig import show_source
 from tests.unit.reviewed_placement_fixtures import persist_placement_fixture
 from tests.unit.test_audit_plan import valid_plan, validation_context
 from tests.unit.test_deterministic_composite import _strategy
@@ -672,7 +673,7 @@ def test_cloud_provenance_under_a_placement_authority_is_the_authoritys_own_rece
         placement_payload(),
         proposal_id="automatic-proposal-1" if path == "automatic" else "proposal-1",
     )
-    receipt = cloud_receipt_payload(stored_provider)
+    receipt = show_source(cloud_receipt_payload(stored_provider))
     if path == "human":
         stored = SimpleNamespace(planner_provider_id=stored_provider, planner_model_id=CLOUD_MODEL)
         monkeypatch.setattr(placement_module, "validate_stored_proposal", lambda *_a, **_k: stored)

@@ -161,6 +161,7 @@ class GeminiVisualVerifierTransport:
             remaining = self._provider.timeout_seconds
             if call.deadline_monotonic is not None:
                 remaining = min(remaining, call.deadline_monotonic - time.monotonic())
+            seen = ReplyCapture()
             try:
                 reply = await self._provider.complete(
                     request,
@@ -168,7 +169,7 @@ class GeminiVisualVerifierTransport:
                     job_id=self._job_id,
                     deadline=loop.time() + remaining,
                     role_cap=self._role_cap,
-                    seen=ReplyCapture(),
+                    seen=seen,
                 )
             except PlannerProviderError as error:
                 if reservation_refused(error):
@@ -192,6 +193,8 @@ class GeminiVisualVerifierTransport:
                 response_id=None,
                 model=self._provider.model_id,
                 finish_reason="stop",
+                # The evidence proves both the stored original and the picture that was judged.
+                image_transfers=seen.image_transfers,
             )
             with self._lock:
                 if self._closed:

@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, cast
 
+from image_correction.audit_receipt import STORED_REPLY_PREFIX, AuditReceiptView
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.correction_jobs import (
     AutoReferencePurgeError,
@@ -81,6 +82,10 @@ _REPLY_KEYS = frozenset({"schema_version", "stage", "sha256", "content"})
 # the model's echo. A record without them keeps the v1 bytes exactly.
 AUTO_REFERENCE_CALL_REPLY_VERSION = "auto-reference-reply-v2"
 _CALL_REPLY_KEYS = _REPLY_KEYS | {"request_sha256", "owner"}
+# Protocol-bound: a cloud placement reply also names the proof of the pictures its call saw
+# (``audit_receipt.audit_picture_proof``), so its receipt has a witness outside itself.
+AUTO_REFERENCE_PICTURE_REPLY_VERSION = "auto-reference-reply-v3"
+_PICTURE_REPLY_KEYS = _REPLY_KEYS | {"picture_proof"}
 _SPLIT_STAGE = "requirement_split_span"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # The ``RegistryId`` grammar (contracts): an owner is a ledger requirement id.
@@ -97,6 +102,7 @@ class StoredReply:
 
     A call record (v2) also names ``request_sha256``, the digest of the request bytes sent, and
     for a split call its ``owner`` (the split ledger requirement); a split record has both.
+    A cloud placement record (v3) names the ``picture_proof`` of its call instead.
     """
 
     stage: ReplyStage
@@ -104,8 +110,16 @@ class StoredReply:
     content: str
     request_sha256: str | None = None
     owner: str | None = None
+    picture_proof: str | None = None
 
     def __post_init__(self) -> None:
+        if self.picture_proof is not None and (
+            not isinstance(self.picture_proof, str)
+            or _SHA256.fullmatch(self.picture_proof) is None
+            or self.stage != "placement"
+            or self.request_sha256 is not None
+        ):
+            raise StoredReplyError("stored reply picture proof is invalid")
         if not isinstance(self.stage, str) or self.stage not in _REPLY_STAGES:
             raise StoredReplyError("stored reply stage is invalid")
         if not isinstance(self.sha256, str) or _SHA256.fullmatch(self.sha256) is None:
@@ -149,6 +163,11 @@ class StoredReply:
                 schema_version=AUTO_REFERENCE_CALL_REPLY_VERSION,
                 request_sha256=self.request_sha256,
                 owner=self.owner,
+            )
+        if self.picture_proof is not None:
+            record.update(
+                schema_version=AUTO_REFERENCE_PICTURE_REPLY_VERSION,
+                picture_proof=self.picture_proof,
             )
         return _canonical(record)
 
@@ -356,6 +375,8 @@ def decode_record(data: bytes) -> AutoReferenceRecord:
         keys = _REPLY_KEYS
     elif version == AUTO_REFERENCE_CALL_REPLY_VERSION:
         keys = _CALL_REPLY_KEYS
+    elif version == AUTO_REFERENCE_PICTURE_REPLY_VERSION:
+        keys = _PICTURE_REPLY_KEYS
     else:
         raise StoredReplyError("stored reply version is unsupported")
     if set(payload) != keys:
@@ -368,6 +389,7 @@ def decode_record(data: bytes) -> AutoReferenceRecord:
         content=payload["content"],
         request_sha256=payload.get("request_sha256"),
         owner=payload.get("owner"),
+        picture_proof=payload.get("picture_proof"),
     )
     if reply.encode() != data:
         raise StoredReplyError("stored reply is not canonical")
@@ -424,6 +446,30 @@ def verify_stored_replies(
         for digest in digests:
             if (stage, digest) not in present:
                 raise StoredReplyError("an evidence reply digest has no stored reply")
+
+
+def verify_placement_pictures(
+    store: CorrectionJobStore, job_id: str, receipt: AuditReceiptView
+) -> None:
+    """Require the stored reply of every cloud placement call to prove the call's pictures.
+
+    The proof is recomputed from the receipt, so replaced or removed hashes find no stored reply.
+    A local receipt has no cloud pictures. A receipt of run files is checked by
+    ``verify_audit_receipt``.
+    """
+
+    if receipt.protocol is None or not all(
+        path.startswith(STORED_REPLY_PREFIX) for path, _ in receipt.artifacts
+    ):
+        return
+    present = {
+        (item.sha256, item.picture_proof)
+        for item in stored_replies(store, job_id)
+        if item.stage == "placement"
+    }
+    for (_, digest), proof in zip(receipt.artifacts, receipt.picture_proofs, strict=True):
+        if proof is None or (digest, proof) not in present:
+            raise StoredReplyError("a stored placement reply does not prove its pictures")
 
 
 def purge_and_report(
@@ -626,6 +672,7 @@ def _purge_targets(
 __all__ = [
     "AUTO_REFERENCE_CALL_REPLY_VERSION",
     "AUTO_REFERENCE_CALL_VERSION",
+    "AUTO_REFERENCE_PICTURE_REPLY_VERSION",
     "AUTO_REFERENCE_REPLY_MEDIA_TYPE",
     "AUTO_REFERENCE_REPLY_VERSION",
     "AutoReferenceCallRecord",
@@ -646,5 +693,6 @@ __all__ = [
     "stored_records",
     "stored_replies",
     "sweep_auto_reference_retention",
+    "verify_placement_pictures",
     "verify_stored_replies",
 ]

@@ -28,7 +28,7 @@ Tests of [the audit](../../tests/unit/test_openai_added_object_audit.py) and of 
 
 **SOURCE count, image numbers and merged planning (decisions 1210, 1214).** Each role runs on OpenAI only when its `vlm_role_backends` binding names it and the window grants it. None gives attestation or edit authority, and a refused or failed call never moves to another lane.
 
-- `count_source`: `count_verification.relative_count.source_counter: openai` with `count_verification.openai_source`. One call per target shows SOURCE and the blind noun. An unsent, late or invalid answer is no count. The count route needs another provider.
+- `count_source`: `count_verification.relative_count.source_counter: openai` with `count_verification.openai_source`. One call per target shows SOURCE and the blind noun. An unsent, late or invalid answer is no count. The record keeps the original and the sent hash of the picture (1215); the ledger row does not, so an earlier answer is never reused: a repeated mint asks again within `max_calls_per_job`. The count route needs another provider.
 - `image_reader`: `requirement_planner.language_fields.image_reader` with `provider_id: openai` and `role: image_reader`. Text only. The role limit holds both linked flows.
 - `merged_vlm`: `openai_vlm.merged` sets the repair (0 or 1) and the text-only rewrite-check calls. An edit grant names one exact SOURCE receipt, a generation none. Local attempts are `null`. The raw reply stays the evidence. Nullable placeholders are dropped only in a local view.
 

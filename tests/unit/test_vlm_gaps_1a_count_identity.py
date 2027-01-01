@@ -210,6 +210,7 @@ def stored_record(kind: str, digest: str = SHA_A, **changes: Any) -> CountSource
         "counter": kind,
         "counter_identity_sha256": digest,
         "counter_response_sha256": "e" * 64,
+        "counter_picture": {"original_sha256": "5" * 64, "transfer_sha256": "6" * 64},
     } | changes
     return CountSourceRecord.model_validate(document)
 
@@ -239,9 +240,16 @@ def test_reusable_kind_is_an_exact_allowlist() -> None:
     assert not reuse(stored_record("vlm"), SourceCounterIdentity("gemini", SHA_A))
     # A failure is asked again, never reused.
     failed = stored_record(
-        "gemini", status="counter_failed", count=None, counter_response_sha256=None
+        "gemini",
+        status="counter_failed",
+        count=None,
+        counter_response_sha256=None,
+        counter_picture=None,
     )
     assert not reuse(failed, SourceCounterIdentity("gemini", SHA_A))
+    # Nor is a record stored before the counter's picture was recorded.
+    older = stored_record("gemini", counter_picture=None)
+    assert not reuse(older, SourceCounterIdentity("gemini", SHA_A))
 
 
 @pytest.mark.parametrize("kind", ["Gemini", "gemini_flash_lite", "GEMINI", "gemini "])

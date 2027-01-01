@@ -824,16 +824,23 @@ async def test_icc_and_alpha_are_normalized_or_refused_before_spend(tmp_path: Pa
     assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["audit", "verification"])
 @pytest.mark.parametrize("orientation", range(2, 9))
-async def test_spatial_roles_refuse_every_noncanonical_exif_before_spend(
+def test_spatial_roles_turn_every_rotated_image_upright(
     tmp_path: Path, role: str, orientation: int
 ) -> None:
-    transport, ledger, factory = client(tmp_path)
-    with pytest.raises(ClaudeSetupError, match="canonical EXIF orientation"):
-        transport.prepare(request(role=role, images=(image(orientation=orientation),)))
-    assert not factory.calls and ledger.counts()["consumed_or_held"] == 0
+    transport, _, _ = client(tmp_path)
+    displayed = (4, 8) if orientation in (5, 6, 7, 8) else (8, 4)
+    supplied = replace(image(orientation=orientation), width=displayed[0], height=displayed[1])
+    kwargs, receipt = transport.prepare(request(role=role, images=(supplied,)))
+    transferred = receipt["images"][0]
+    assert transferred["exif_orientation"] == orientation
+    assert (transferred["original_width"], transferred["original_height"]) == displayed
+    decoded = base64.b64decode(kwargs["messages"][0]["content"][1]["source"]["data"])
+    assert transferred["original_sha256"] == supplied.sha256
+    assert transferred["transfer_sha256"] == hashlib.sha256(decoded).hexdigest()
+    with Image.open(io.BytesIO(decoded)) as opened:
+        assert opened.size == displayed
 
 
 @pytest.mark.parametrize("role", ["audit", "verification"])

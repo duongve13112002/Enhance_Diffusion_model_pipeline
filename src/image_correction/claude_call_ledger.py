@@ -1408,6 +1408,46 @@ class ClaudeCallLedger:
                 ).fetchone()[0]
             )
 
+    def escalation_pictures_held(
+        self,
+        job_id: str,
+        role: ClaudeCallRole,
+        *,
+        response_sha256: str,
+        pictures: tuple[tuple[str, str], ...],
+    ) -> bool:
+        """Read-only: whether a succeeded escalation row of ``role`` under ``job_id`` holds this
+        reply and exactly these pictures (each original hash with the hash sent, in order)."""
+
+        if (
+            not isinstance(job_id, str)
+            or not _IDENTIFIER.fullmatch(job_id)
+            or role not in CLAUDE_ESCALATION_CALL_ROLES
+        ):
+            raise ClaudeLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection, self._settings)
+            rows = connection.execute(
+                "SELECT receipt_json FROM claude_call_reservations WHERE purpose='escalation' "
+                "AND job_id=? AND role=? AND state='succeeded'",
+                (job_id, role),
+            ).fetchall()
+        for (receipt_json,) in rows:
+            record = _receipt_record(receipt_json)
+            images = None if record is None else record.get("images")
+            if (
+                record is not None
+                and record.get("response_sha256") == response_sha256
+                and isinstance(images, list)
+                and all(isinstance(item, dict) for item in images)
+                and tuple(
+                    (item.get("original_sha256"), item.get("transfer_sha256")) for item in images
+                )
+                == pictures
+            ):
+                return True
+        return False
+
     def escalation_role_reservations_under(self, job_prefix: str, role: ClaudeCallRole) -> int:
         """Read-only: the escalation reservations of ``role`` whose job id starts with
         ``job_prefix`` and that were not cancelled (as ``escalation_role_reservations``, over a

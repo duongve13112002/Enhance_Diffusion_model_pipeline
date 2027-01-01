@@ -8,6 +8,7 @@ labelled Claude/Gemini doubles of ``audit_provider_rig`` and from the local scri
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass, replace
@@ -23,11 +24,14 @@ from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
     AuditReceiptError,
     ConfiguredAuditIdentity,
+    HistoricalAuditReceiptError,
     audit_artifact_name,
+    audit_picture_record_name,
     audit_receipt_view,
     bind_audit_receipt,
     parse_audit_receipt,
     planner_evidence_source,
+    require_picture_evidence,
     stage_sequence_valid,
     verify_audit_receipt,
 )
@@ -38,6 +42,7 @@ from image_correction.audit_service import (
 )
 from image_correction.paths import ProjectPaths
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.audit_provider_rig import picture_records
 from tests.unit.test_cloud_audit_service import EDIT_REPLY, ONE_WRONG, run
 from tests.unit.test_observation_audit import (
     ScriptedTransport,
@@ -388,6 +393,149 @@ def test_the_artifact_name_binds_its_stage_position_and_hash(cloud: Made) -> Non
     raw["calls"][1]["response_artifact_relative_path"] = renamed.relative_to(cloud.root).as_posix()
     with pytest.raises(AuditReceiptError, match="does not bind its call"):
         cloud.verify(parse_audit_receipt(raw))
+
+
+def refused_everywhere(
+    made_receipt: Made, receipt: Any, kind: type[AuditReceiptError], evidence: str
+) -> None:
+    """The one verifier and the bundle binding refuse ``receipt`` with exactly ``kind``."""
+
+    view = audit_receipt_view(receipt)
+    assert view.picture_evidence == evidence
+    with pytest.raises(AuditReceiptError) as verified:
+        made_receipt.verify(receipt)
+    with pytest.raises(AuditReceiptError) as bound:
+        bind_audit_receipt(
+            view,
+            request_id=view.request_id,
+            source_sha256=view.source_sha256,
+            original_prompt_sha256=view.original_prompt_sha256,
+            plan_sha256=view.plan_sha256,
+        )
+    assert type(verified.value) is type(bound.value) is kind
+
+
+@pytest.mark.parametrize("call", [0, 1])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"transfer_sha256": "0" * 64},
+        {"image_id": "another-picture"},
+        {"transfer_sha256": "0" * 64, "transfer_bytes": 1},
+        {"label": "CONTEXT", "original_sha256": "0" * 64},
+    ],
+    ids=["sent", "image", "size", "original"],
+)
+def test_a_replaced_picture_record_is_refused(
+    cloud: Made, call: int, change: dict[str, Any]
+) -> None:
+    assert cloud.verify().picture_evidence == "bound"
+    raw = cloud.receipt.model_dump(mode="json")
+    raw["calls"][call]["image_transfers"][0] |= change
+    refused_everywhere(cloud, parse_audit_receipt(raw), AuditReceiptError, "mismatched")
+
+
+def test_a_source_picture_must_be_the_receipts_source(cloud: Made) -> None:
+    raw = cloud.receipt.model_dump(mode="json")
+    raw["calls"][0]["image_transfers"][0]["original_sha256"] = "0" * 64
+    with pytest.raises(AuditReceiptError):
+        parse_audit_receipt(raw)
+
+
+@pytest.mark.parametrize("stripped", [[], None])
+def test_a_stripped_picture_record_is_refused(cloud: Made, stripped: list[Any] | None) -> None:
+    raw = cloud.receipt.model_dump(mode="json")
+    for call in raw["calls"]:
+        call["image_transfers"] = stripped
+    refused_everywhere(cloud, parse_audit_receipt(raw), AuditReceiptError, "mismatched")
+
+
+@pytest.mark.parametrize("moved", ["nothing", "reply", "record"])
+@pytest.mark.parametrize("call", [0, 1])
+def test_no_file_name_proves_an_altered_sent_hash(cloud: Made, call: int, moved: str) -> None:
+    receipt = altered_sent_hash(cloud.root, cloud.receipt.model_dump(mode="json"), call, moved)
+    # The receipt agrees with itself, so only the stored record can refuse it.
+    assert audit_receipt_view(receipt).picture_evidence == "bound"
+    with pytest.raises(AuditReceiptError):
+        cloud.verify(receipt)
+    cloud.verify()
+
+
+def altered_sent_hash(root: Path, raw: dict[str, Any], call: int, moved: str) -> Any:
+    """The reviewer's probe: another sent hash, every derived value recomputed, and the unchanged
+    stored bytes of the reply or of the picture record put under the implied name."""
+
+    entry = raw["calls"][call]
+    path = root / entry["response_artifact_relative_path"]
+    stored = path.with_name(audit_picture_record_name(entry["picture_proof"]))
+    entry["image_transfers"][0]["transfer_sha256"] = "0" * 64
+    proof = hashlib.sha256(picture_records(raw)[call]).hexdigest()
+    entry["picture_proof"] = proof
+    if moved == "reply":
+        # Both the name of the repaired form and the record name the altered receipt asks for.
+        for name in (
+            f"{path.stem}-{proof[:32]}.txt",
+            audit_picture_record_name(proof),
+        ):
+            path.with_name(name).write_bytes(path.read_bytes())
+    elif moved == "record":
+        path.with_name(audit_picture_record_name(proof)).write_bytes(stored.read_bytes())
+    return parse_audit_receipt(raw)
+
+
+@pytest.mark.parametrize("change", ["missing", "append", "empty", "other-call", "linked"])
+def test_a_changed_stored_picture_record_is_refused(cloud: Made, change: str) -> None:
+    first, second = (
+        cloud.artifact(index).with_name(audit_picture_record_name(call.picture_proof))
+        for index, call in enumerate(cloud.receipt.calls)
+    )
+    cloud.verify()
+    if change == "append":
+        second.write_bytes(second.read_bytes() + b" ")
+    elif change == "empty":
+        second.write_bytes(b"")
+    elif change == "other-call":
+        second.write_bytes(first.read_bytes())
+    else:
+        second.unlink()
+        if change == "linked":
+            # An unprivileged writer on Windows can plant a junction, elsewhere a symlink.
+            elsewhere = second.with_name("elsewhere")
+            elsewhere.mkdir()
+            link_directory(second, elsewhere)
+    with pytest.raises(AuditReceiptError):
+        cloud.verify()
+
+
+def test_a_reply_that_never_named_its_record_is_not_current_evidence(cloud: Made) -> None:
+    raw = cloud.receipt.model_dump(mode="json")
+    del raw["calls"][1]["picture_proof"]
+    refused_everywhere(cloud, parse_audit_receipt(raw), AuditReceiptError, "mismatched")
+
+
+@pytest.mark.parametrize("pictured", [True, False])
+def test_a_receipt_of_the_older_form_is_historical_and_never_stands_in(
+    cloud: Made, pictured: bool
+) -> None:
+    # The older form in full: intact replies, with or without a list of the pictures, and no
+    # stored record that the receipt names.
+    raw = cloud.receipt.model_dump(mode="json")
+    for call in raw["calls"]:
+        del call["picture_proof"]
+        if not pictured:
+            del call["image_transfers"]
+    receipt = parse_audit_receipt(raw)
+    assert receipt.model_dump(mode="json") == raw
+    refused_everywhere(cloud, receipt, HistoricalAuditReceiptError, "historical")
+
+
+def test_the_stored_older_receipt_fixture_is_historical() -> None:
+    fixture = Path(__file__).parents[1] / "fixtures" / "audit-receipt-v2-claude.jsonl"
+    for line in fixture.read_text(encoding="utf-8").splitlines():
+        view = audit_receipt_view(parse_audit_receipt(json.loads(line)))
+        assert view.picture_evidence == "historical"
+        with pytest.raises(HistoricalAuditReceiptError):
+            require_picture_evidence(view)
 
 
 @pytest.mark.parametrize(

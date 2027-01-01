@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import itertools
 import sqlite3
 import subprocess
@@ -26,6 +27,7 @@ from typing import Any
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from PIL import Image
 from pydantic import ValidationError
 
 from image_correction import count_route_reading
@@ -40,7 +42,11 @@ from image_correction.count_route_reading import (
     GeminiCountRouteReader,
 )
 from image_correction.count_source import SourceCounterIdentity
-from image_correction.count_source_counter import GeminiSourceCounter, SourceImage
+from image_correction.count_source_counter import (
+    GeminiSourceCounter,
+    SourceImage,
+    run_counter_sources,
+)
 from image_correction.gemini_count_route import (
     GEMINI_COUNT_SOURCE_CALL_PREFIX,
     GeminiCountBudgetRefusedError,
@@ -70,6 +76,7 @@ from tests.unit.test_gemini_vlm_provider import (
     response,
     write_key,
 )
+from tests.unit.test_rotated_picture_checks import displayed_size, unturnable
 from tests.unit.test_vlm_gaps_1a_ledger_modes import ModeRig
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -394,6 +401,163 @@ def test_one_counted_reply_is_a_counted_record_bound_to_its_response(project_tmp
     assert record.counter == "gemini" and record.counter_response_sha256 is not None
     assert rig.rows() == [("job-e", "edit", GEMINI_COUNT_STAGE)]
     assert len(clients) == 1
+
+
+def recount(counter: GeminiSourceCounter, root: Path, prior: tuple[Any, ...]) -> Any:
+    (record,) = run_counter_sources(
+        counter,
+        targets=TARGETS[:1],
+        job_id="job-e",
+        source=rotated_source(root),
+        allow_cloud=True,
+        deadline_monotonic=FAR,
+        prior=prior,
+        original_prompt_sha256=fx.job_digest(0),
+    )
+    return record
+
+
+def rotated_source(root: Path) -> SourceImage:
+    exif = Image.Exif()
+    exif[274] = 6
+    with Image.new("RGB", (64, 48), "white") as picture, io.BytesIO() as output:
+        picture.save(output, format="PNG", exif=exif)
+        data = output.getvalue()
+    path = root / "rotated.png"
+    path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    return SourceImage("source-image", digest, "image/png", 48, 64, path, data)
+
+
+def test_a_count_keeps_both_hashes_of_a_rotated_source_and_its_row_proves_them(
+    project_tmp: Path,
+) -> None:
+    rig = count_rig(project_tmp)
+    counter, clients = counter_for(rig, [response('{"count": 3}'), response('{"count": 5}')])
+    record = recount(counter, project_tmp, ())
+    (call,) = clients[0].models.calls
+    (sent,) = [part.inline_data.data for part in call["contents"].parts if part.inline_data]
+    source = rotated_source(project_tmp)
+    picture = record.counter_picture
+    assert picture is not None and sent != source.data
+    assert picture.original_sha256 == source.sha256
+    assert picture.transfer_sha256 == hashlib.sha256(sent).hexdigest()
+
+    # The same record is reused without a call: its ledger row shows the same picture.
+    again = recount(counter, project_tmp, (record,))
+    assert (again.reused, again.count, len(clients)) == (True, 3, 1)
+
+    # A replaced sent hash is well formed, but no row of this job holds it: it is asked again.
+    forged = picture.model_copy(update={"transfer_sha256": "0" * 64})
+    asked = recount(counter, project_tmp, (record.model_copy(update={"counter_picture": forged}),))
+    assert (asked.reused, asked.count, len(clients)) == (False, 5, 2)
+
+
+@pytest.mark.parametrize("state", ["record", "row"])
+def test_a_count_of_the_older_form_is_asked_again(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    rig = count_rig(project_tmp)
+    counter, clients = counter_for(rig, [response('{"count": 3}'), response('{"count": 5}')])
+    if state == "row":
+        # Labelled: a row settled before the picture digest existed.
+        settle = type(rig.ledger).settle
+
+        def older(ledger: Any, held: Any, outcome: Any, receipt: Any = None) -> None:
+            kept = {k: v for k, v in (receipt or {}).items() if k != "image_transfers_sha256"}
+            settle(ledger, held, outcome, kept)
+
+        monkeypatch.setattr(type(rig.ledger), "settle", older)
+    record = recount(counter, project_tmp, ())
+    if state == "record":
+        record = record.model_copy(update={"counter_picture": None})
+    asked = recount(counter, project_tmp, (record,))
+    assert (asked.reused, asked.count, len(clients)) == (False, 5, 2)
+
+
+@pytest.mark.parametrize("shown", [(), ({"original_sha256": "9" * 64},)])
+def test_an_answer_whose_transport_does_not_prove_its_source_is_failed(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, shown: tuple[Any, ...]
+) -> None:
+    rig = count_rig(project_tmp)
+    counter, _ = counter_for(rig, [response('{"count": 3}')])
+    complete = GeminiVlmProvider.complete
+
+    async def unproven(provider: Any, *args: Any, seen: Any, **kwargs: Any) -> Any:
+        reply = await complete(provider, *args, seen=seen, **kwargs)
+        seen.image_transfers = shown
+        return reply
+
+    monkeypatch.setattr(GeminiVlmProvider, "complete", unproven)
+    record = recount(counter, project_tmp, ())
+    assert (record.status, record.count, record.counter_picture) == ("counter_failed", None, None)
+
+
+@pytest.mark.parametrize("kind", ["broken-pixels", "truncated-jpeg", "conflicting-exif"])
+def test_a_source_that_cannot_be_turned_is_refused_before_key_client_and_row(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    rig = count_rig(project_tmp)
+    counter, clients = counter_for(rig, [response('{"count": 3}')])
+    keys: list[Any] = []
+    monkeypatch.setattr(SecretLoader, "load", lambda *args: keys.append(args))
+    data, media_type = unturnable(kind)
+    digest = hashlib.sha256(data).hexdigest()
+    records = counter.count(
+        TARGETS[:2],
+        job_id="job-e",
+        source=SourceImage(
+            "source-image", digest, media_type, *displayed_size(6), project_tmp / "unused", data
+        ),
+        allow_cloud=True,
+        deadline_monotonic=FAR,
+        original_prompt_sha256=fx.job_digest(0),
+    )
+    assert statuses(records) == ["counter_refused"] * 2
+    assert keys == clients == rig.rows() == []
+
+
+def test_a_released_gemini_charge_leaves_no_picture_proof_to_reuse(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = count_rig(project_tmp)
+    counter, _ = counter_for(rig, [response('{"count": 3}')])
+    answered = recount(counter, project_tmp, ())
+    picture = answered.counter_picture
+    assert picture is not None and answered.counter_response_sha256 is not None
+
+    # The same picture under a job whose committed mark is released: nothing was sent.
+    released = count_rig(project_tmp / "released")
+    late, late_clients = counter_for(released, [response('{"count": 3}')])
+    clock = late._monotonic = HandoffClock(10.0)
+    dispatch = GeminiVlmCallLedger.dispatch
+
+    def committed(self: GeminiVlmCallLedger, *args: Any) -> None:
+        dispatch(self, *args)
+        clock.now = 80.0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(GeminiVlmCallLedger, "dispatch", committed)
+        (record,) = late.count(
+            TARGETS[:1],
+            job_id="job-e",
+            source=rotated_source(project_tmp),
+            allow_cloud=True,
+            deadline_monotonic=70.0,
+            original_prompt_sha256=fx.job_digest(0),
+        )
+    assert (record.status, record.counter_picture) == ("counter_failed", None)
+    assert sum(len(client.models.calls) for client in late_clients) == 0
+    with closing(sqlite3.connect(released.root / fx.LEDGER_PATH)) as connection:
+        ((state, receipt),) = connection.execute(
+            "SELECT state, receipt_json FROM gemini_vlm_reservations"
+        ).fetchall()
+    # The released row still names the picture, but it is not a succeeded row with a reply.
+    assert state == "cancelled" and "image_transfers_sha256" in receipt
+    assert counter.picture_held(answered) and not late.picture_held(answered)
+    late._monotonic = clock = HandoffClock(10.0)
+    asked = recount(late, project_tmp, (answered,))
+    assert (asked.reused, asked.count) == (False, 3)
 
 
 def test_an_explicit_zero_is_not_detected_and_a_null_is_unreadable(project_tmp: Path) -> None:

@@ -1,8 +1,7 @@
-"""The spatial-EXIF preflight of the Gemini edit verifier (fix round 1, finding F2).
+"""The orientation preflight of the Gemini edit verifier (fix round 1, finding F2).
 
-``fit_encoded_image`` forwards an image that fits the transfer bounds byte for byte, EXIF
-orientation tag included, so the verifier refuses a non-canonical orientation before anything is
-sent, as the Claude verifier does. CPU only, no socket, no key.
+A rotated picture is accepted (decision 1215, ``test_rotated_picture_checks.py``). Orientation data
+that names no valid orientation is refused before anything is sent. CPU only, no socket, no key.
 """
 
 from __future__ import annotations
@@ -72,22 +71,6 @@ def nothing_was_sent(rig: Any) -> bool:
     return SpyLoader.reads == [] and rig.builds == [] and rig.calls == [] and rig.rows() == []
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("which", ["source", "candidate"])
-@pytest.mark.parametrize("orientation", [2, 3, 6, 8])
-async def test_a_rotated_image_is_refused_before_anything_is_sent(
-    project_tmp: Path, which: str, orientation: int
-) -> None:
-    role = ImageRole.SOURCE if which == "source" else ImageRole.CANDIDATE
-    rotated = exif_image(f"{which}-image", role, orientation)
-
-    rig, outcome = await verify_with(project_tmp, **{which: rotated})
-
-    assert isinstance(outcome, VisualVerifierError)
-    assert outcome.code == "gemini_spatial_exif_not_canonical"
-    assert nothing_was_sent(rig)
-
-
 def reference_with(orientation: int | None) -> VerificationReference:
     request = edit_request(0)
     return VerificationReference(
@@ -96,20 +79,6 @@ def reference_with(orientation: int | None) -> VerificationReference:
         role_description="the emblem to copy",
         requirement_ids=(request.requirements[0].requirement_id,),
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("orientation", [2, 3, 6, 8])
-async def test_a_rotated_reference_is_refused_before_anything_is_sent(
-    project_tmp: Path, orientation: int
-) -> None:
-    # Reviewer mutant C (fix round 1): a verifier that dropped the references from the preflight
-    # sent a rotated reference with its EXIF tag.
-    rig, outcome = await verify_with(project_tmp, references=(reference_with(orientation),))
-
-    assert isinstance(outcome, VisualVerifierError)
-    assert outcome.code == "gemini_spatial_exif_not_canonical"
-    assert nothing_was_sent(rig)
 
 
 @pytest.mark.asyncio

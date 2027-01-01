@@ -20,7 +20,6 @@ from image_correction.claude_call_ledger import (
 from image_correction.claude_capabilities import (
     ClaudeImageTransferError,
     ClaudeSetupError,
-    ClaudeSpatialEvidenceError,
     ClaudeWindowRefusedError,
 )
 from image_correction.claude_usd_budget import ClaudeUsdSetupError
@@ -358,7 +357,6 @@ _LOCAL_FAILURE_DETAILS: Final = frozenset(
     for error in (
         ClaudeSetupError,
         ClaudeImageTransferError,
-        ClaudeSpatialEvidenceError,
         ClaudeWindowRefusedError,
         ClaudeUsdSetupError,
         ClaudeLedgerError,

@@ -90,7 +90,7 @@ from tests.support.planner_payload import prompt_envelope
 from tests.unit import test_cloud_audit_features as cloud
 from tests.unit import test_missing_object_placement as placement
 from tests.unit.audit_provider_rig import PROVIDERS as SHARED_RIG_PROVIDERS
-from tests.unit.audit_provider_rig import cloud_invocation
+from tests.unit.audit_provider_rig import cloud_invocation, rename_replies
 from tests.unit.auto_reference_doubles import Ref, build_bundle
 from tests.unit.openai_audit_rig import openai_audit
 from tests.unit.reviewed_placement_fixtures import TEST_GUARD, placement_fixture
@@ -657,6 +657,7 @@ def test_replay_without_a_user_reference_refuses_a_receipt_that_shows_one(
         if undeclared and call["stage"] != "placement":
             shown.append(sample)
         call["image_transfers"] = shown
+    rename_replies(project_tmp, case.raw["placement_receipt"])
     if not undeclared:
         # The same record with SOURCE alone is accepted, so only the extra picture refuses.
         assert case.replay(case.raw).boxes == (X01_NEW_BOX,)
@@ -680,6 +681,8 @@ def test_replay_refuses_a_receipt_that_does_not_show_the_declared_user_reference
         transfers.pop()
     else:
         transfers[1]["original_sha256"] = "0" * 64
+    if provider in {"claude", "gemini"}:
+        rename_replies(project_tmp, case.raw["placement_receipt"])
     with pytest.raises(ap.AutomaticPlacementError) as refused:
         case.replay(case.raw)
     assert refused.value.reason_code == ap.REASON_PROPOSAL_INVALID
@@ -833,6 +836,7 @@ def test_cloud_anchor_replay_refuses_coherently_rehashed_source(
     (project_tmp / changed_relative).write_bytes(data)
     for record in (anchor, source_call):
         record.update(response_sha256=digest, response_artifact_relative_path=changed_relative)
+    rename_replies(project_tmp, receipt)
 
     # The rewritten reply and both receipt records agree. The stopped evidence still binds
     # the original reply, which must prevent the replacement from gaining authority.

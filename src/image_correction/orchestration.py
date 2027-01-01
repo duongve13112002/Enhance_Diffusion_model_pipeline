@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -207,6 +208,13 @@ class ArtifactRegistry:
     def for_job(self, job_id: str) -> tuple[ArtifactRecord, ...]:
         with self._lock:
             return tuple(item for item in self._records.values() if item.owner_job_id == job_id)
+
+    @contextmanager
+    def publication(self) -> Iterator[None]:
+        """Keep disk publication and registry lookups in one exclusive section."""
+
+        with self._lock:
+            yield
 
 
 def _validate_reason_code(reason: str | None) -> None:

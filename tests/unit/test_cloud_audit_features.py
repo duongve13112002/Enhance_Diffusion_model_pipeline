@@ -32,6 +32,7 @@ from image_correction.audit_service import (
 from image_correction.observation_audit import EditProposal
 from image_correction.paths import ProjectPaths
 from image_correction.region_replan import RegionHint
+from image_correction.safe_artifact_io import NoClobberPublishUnsupportedError
 from tests.support.count_model_context import explicit_count_models  # noqa: F401
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.audit_provider_rig import (
@@ -124,6 +125,79 @@ def verify(
         expected=identity(audit),
         **where,
     )
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("operation", ["audit", "full_plan", "region", "route", "count"])
+def test_preflight_detects_unavailable_no_clobber_publication(
+    provider: str, operation: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invoked = (
+        cup_invocation(tmp_path)
+        if operation == "count"
+        else cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=1))
+    )
+    run_directory = tmp_path / "runs" / "publication-probe"
+    invoked = replace(
+        invoked,
+        request=invoked.request.model_copy(
+            update={"output_dir": (run_directory / "nested").relative_to(tmp_path).as_posix()}
+        ),
+    )
+    protocol = "full_audit_plan_v06" if operation == "full_plan" else "observation_first_v1"
+    audit = cloud_audit(
+        provider,
+        tmp_path,
+        ["{}"],
+        protocol,
+        invoked,
+        placement=PLACEMENT_LIMITS if operation == "route" else None,
+        count_removal=COUNT_LIMITS if operation == "count" else None,
+    )
+    service = audit.service
+    attempts: list[tuple[Path, Path]] = []
+
+    def unavailable(partial: Path, target: Path) -> bool:
+        assert partial.read_bytes()
+        attempts.append((partial, target))
+        raise NoClobberPublishUnsupportedError("publication unavailable on this filesystem double")
+
+    def unexpected_client() -> Any:
+        pytest.fail("audit opened its credential-loading client before checking publication")
+
+    monkeypatch.setattr(audit_service, "publish_no_clobber", unavailable)
+    monkeypatch.setattr(service, "_client_context", unexpected_client)
+    verdicts, proposals = _cat_readings()
+    with pytest.raises(AuditExecutionError) as refused:
+        if operation == "region":
+            service.replan_region(
+                invoked,
+                verdicts=verdicts,
+                hint=RegionHint(box_percent_xyxy=(10, 20, 60, 70), avoid_targets=()),
+                attempt=1,
+                timeout_seconds=30.0,
+            )
+        elif operation == "route":
+            service.replan_placement(
+                invoked,
+                verdicts=verdicts,
+                proposals=proposals,
+                route_index=1,
+                budget_seconds=40.0,
+                extra_call_budget=1,
+            )
+        elif operation == "count":
+            service.select_count_removal(
+                invoked, task_for(count_plan(t1_ledger(), T1_PROMPT)), deadline_seconds=40.0
+            )
+        else:
+            service.audit(invoked)
+
+    assert refused.value.code == "raw-response-path-unavailable"
+    ((partial, target),) = attempts
+    assert partial.parent == target.parent
+    assert not run_directory.exists()
+    assert audit.sdk_calls() == [] and audit.ledger_rows() == []
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)
@@ -457,8 +531,16 @@ def _auto_reference_placement(
 def test_auto_reference_placement_is_one_counted_provider_call_with_a_v2_receipt(
     provider: str, tmp_path: Path
 ) -> None:
-    from image_correction.audit_receipt import AuditExecutionReceiptV2, parse_audit_receipt
-    from image_correction.auto_reference_stage import _cloud_placement_receipt
+    from image_correction.audit_receipt import (
+        AuditExecutionReceiptV2,
+        audit_receipt_view,
+        parse_audit_receipt,
+        stored_reply_locator,
+    )
+    from image_correction.auto_reference_stage import (
+        _cloud_placement_calls,
+        _cloud_placement_receipt,
+    )
 
     invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=0))
     audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply(object="a cat"))])
@@ -469,8 +551,13 @@ def test_auto_reference_placement_is_one_counted_provider_call_with_a_v2_receipt
     reply = result.placement_replies[0]
     assert reply.provider_id == provider and reply.model == audit.model_id
     assert audit_ledger_row_count(audit) == 1 and len(audit.sdk_calls()) == 1
+    assert result.placement_prompt is not None
     receipt = _cloud_placement_receipt(
-        request=invoked.request, ledger=LEDGER, plan=UNCHANGED, responses=result.placement_replies
+        request=invoked.request,
+        ledger=LEDGER,
+        plan=UNCHANGED,
+        provider=provider,
+        calls=_cloud_placement_calls(result.placement_replies, result.placement_prompt),
     )
     assert isinstance(receipt, AuditExecutionReceiptV2)
     assert (receipt.provider_id, receipt.model_id) == (provider, audit.model_id)
@@ -478,7 +565,14 @@ def test_auto_reference_placement_is_one_counted_provider_call_with_a_v2_receipt
     assert (call.stage, call.response_sha256) == ("placement", reply.sha256)
     assert call.call_id_sha256 == reply.call_id_sha256
     assert call.request_sha256 == reply.request_sha256
-    assert call.response_artifact_relative_path == f"auto-reference-reply/01-{reply.sha256}"
+    view = audit_receipt_view(receipt)
+    assert view.picture_evidence == "bound"
+    assert call.response_artifact_relative_path == stored_reply_locator(
+        1, reply.sha256, view.picture_proofs[0]
+    )
+    assert [(item.label, item.original_sha256) for item in call.image_transfers or ()] == [
+        ("SOURCE", invoked.request.source_sha256)
+    ]
     # The stored form re-reads to the same receipt through the one shared parser.
     assert parse_audit_receipt(receipt.model_dump(mode="json")) == receipt
 
@@ -521,19 +615,31 @@ def test_the_cloud_placement_receipt_refuses_replies_that_are_not_one_verified_p
 ) -> None:
     from dataclasses import replace as replace_reply
 
-    from image_correction.auto_reference_stage import _cloud_placement_receipt
+    from image_correction.auto_reference_stage import (
+        _cloud_placement_calls,
+        _cloud_placement_receipt,
+    )
 
     invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=0))
-    audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply())])
-    (reply,) = _auto_reference_placement(audit, invoked, provider).placement_replies
+    audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply(object="a cat"))])
+    result = _auto_reference_placement(audit, invoked, provider)
+    (reply,) = result.placement_replies
+    prompt = result.placement_prompt
+    assert prompt is not None
     other = "gemini" if provider == "claude" else "claude"
 
     def make(*replies: Any) -> Any:
+        calls = _cloud_placement_calls(replies, prompt)
         return _cloud_placement_receipt(
-            request=invoked.request, ledger=LEDGER, plan=UNCHANGED, responses=replies
+            request=invoked.request, ledger=LEDGER, plan=UNCHANGED, provider=provider, calls=calls
         )
 
+    assert len(make(reply).calls) == 1
+    (shown,) = reply.image_transfers
     for broken in (
+        replace_reply(reply, image_transfers=()),
+        replace_reply(reply, image_transfers=(shown, shown)),
+        replace_reply(reply, image_transfers=(dict(shown) | {"original_sha256": "0" * 64},)),
         replace_reply(reply, provider_id=None),
         replace_reply(reply, identity_verified=False),
         replace_reply(reply, call_id_sha256=None),
@@ -545,7 +651,10 @@ def test_the_cloud_placement_receipt_refuses_replies_that_are_not_one_verified_p
     with pytest.raises(ValueError):
         make(reply, replace_reply(reply, provider_id=other))
     with pytest.raises(ValueError):
-        make(reply, replace_reply(reply, model="another-model"))
+        make(
+            reply,
+            replace_reply(reply, call_id_sha256="c" * 64, model_identity="another-model"),
+        )
 
 
 def test_the_gemini_projection_keeps_an_integer_constant_as_a_one_value_range() -> None:

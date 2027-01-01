@@ -8,7 +8,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, nullcontext, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from enum import Enum
@@ -60,8 +60,11 @@ from image_correction.audit_receipt import (
     CloudAuditProvider,
     LiveGeneratedSource,
     audit_artifact_name,
+    audit_picture_record,
+    audit_picture_record_name,
     audit_receipt_view,
     bind_image_transfers,
+    longest_audit_artifact_name,
     stage_sequence_valid,
 )
 from image_correction.audit_reply_failure import (
@@ -809,8 +812,10 @@ class QwenAuditService:
             refusal = backend_image_refusal(self._backend, 1)
             if refusal is not None:
                 raise AuditExecutionError(refusal)
+        # A cloud picture can be a turned or smaller derivative, so its receipt always binds the
+        # stored original and the sent bytes.
         _IMAGE_CALL_TRANSFERS.set(
-            [] if invocation.comparison_references or self._provider_id == PROVIDER_OPENAI else None
+            [] if invocation.comparison_references or self._provider_id != PROVIDER_LOCAL else None
         )
         _USER_REFERENCE_CLOUD_ROSTER.set(())
         _GENERATED_SOURCE.set(invocation.generated_source)
@@ -882,6 +887,7 @@ class QwenAuditService:
                 )
             ),
         )
+        self._require_storable_replies(invocation.request)
         try:
             with self._service_context(), self._client_context() as client:
                 request_id = invocation.request.request_id
@@ -955,6 +961,7 @@ class QwenAuditService:
                     count_verdicts = count_review.verdicts
             return count_verdicts
 
+        self._require_storable_replies(request)
         # Q4: placement calls are refused by name once their worst case would end past the
         # planning budget, counted from here (time before the audit is the stage timeout's).
         started = time.monotonic()
@@ -1205,6 +1212,7 @@ class QwenAuditService:
         ceiling = _change_kind_ceiling(invocation)
         source = invocation.source_image.manifest
         responses: list[OwnedRawResponse] = []
+        self._require_storable_replies(request, region_attempt=attempt)
         try:
             with self._service_context(), self._client_context() as client:
                 with self._active_lock:
@@ -1326,6 +1334,7 @@ class QwenAuditService:
         request = invocation.request
         ceiling = _change_kind_ceiling(invocation)
         responses: list[OwnedRawResponse] = []
+        self._require_storable_replies(request, route_index=route_index)
         started = time.monotonic()
         prompt, _ = render_edit_prompt(
             ledger=ledger,
@@ -1454,6 +1463,7 @@ class QwenAuditService:
         timeout = min(limits.request_timeout_seconds, deadline_seconds / (1 + repairs))
         prompt, schema = render_selection_prompt(task, invocation.source_image.manifest)
         namespace = f"count-removal-{uuid4().hex}"
+        self._require_storable_replies(request, namespace=namespace)
         try:
             with self._service_context(), self._client_context() as client:
                 with self._active_lock:
@@ -1758,11 +1768,13 @@ class QwenAuditService:
         count_review: StagedCountReview | None = None,
         anchor_observation_reply: OwnedRawResponse | None = None,
     ) -> AuditExecution:
+        picture_records = self._picture_records(raw_responses)
         artifacts = self._persist_raw_responses_redacted(
             invocation.request,
             raw_responses,
             route_index=route_index,
             region_attempt=region_attempt,
+            picture_records=picture_records,
         )
         if not artifacts or len(artifacts) != len(raw_responses):
             raise AuditExecutionError("qwen-audit-response-artifact-missing")
@@ -1876,6 +1888,7 @@ class QwenAuditService:
                 original_prompt_sha256=original_prompt_sha256,
                 raw_responses=raw_responses,
                 artifacts=artifacts,
+                picture_records=picture_records,
                 image_calls=image_calls,
                 route_index=route_index,
                 region_attempt=region_attempt,
@@ -1920,6 +1933,29 @@ class QwenAuditService:
             ),
         )
 
+    def _picture_records(self, responses: Sequence[OwnedRawResponse]) -> tuple[bytes | None, ...]:
+        """Each cloud call's picture record. Without one the cloud receipt is refused below."""
+
+        seen = _IMAGE_CALL_TRANSFERS.get()
+        if self._provider_id == PROVIDER_LOCAL or seen is None or len(seen) != len(responses):
+            return (None,) * len(responses)
+        return tuple(
+            None
+            if response.call_id_sha256 is None or response.request_sha256 is None
+            else audit_picture_record(
+                provider_id=self._provider_id,
+                stage=response.stage,
+                index=index,
+                call_id_sha256=response.call_id_sha256,
+                request_sha256=response.request_sha256,
+                response_sha256=response.sha256,
+                image_transfers=transfers,
+            )
+            for index, (response, (_, _, transfers)) in enumerate(
+                zip(responses, seen, strict=True), start=1
+            )
+        )
+
     def _cloud_receipt(
         self,
         invocation: AuditInvocation,
@@ -1928,6 +1964,7 @@ class QwenAuditService:
         original_prompt_sha256: str,
         raw_responses: tuple[OwnedRawResponse, ...],
         artifacts: tuple[ArtifactRecord, ...],
+        picture_records: tuple[bytes | None, ...],
         image_calls: tuple[AuditImageCall, ...] | None,
         route_index: int | None,
         region_attempt: int | None,
@@ -1940,8 +1977,8 @@ class QwenAuditService:
         if model_id is None or len(raw_responses) != len(artifacts):
             raise AuditExecutionError("audit-response-artifact-mismatch")
         calls: list[AuditCallRecord] = []
-        for index, (response, artifact) in enumerate(
-            zip(raw_responses, artifacts, strict=True), start=1
+        for index, (response, artifact, pictures) in enumerate(
+            zip(raw_responses, artifacts, picture_records, strict=True), start=1
         ):
             answering = response.model_identity or response.model
             if (
@@ -1955,8 +1992,6 @@ class QwenAuditService:
                 or response.prompt_revision is None
                 or response.identity_verified is not True
                 or answering != model_id
-                or PurePosixPath(artifact.relative_path).name
-                != audit_artifact_name(response.stage, index, artifact.sha256)
                 or (image_calls is not None and image_calls[index - 1].stage != response.stage)
             ):
                 raise AuditExecutionError("audit-response-artifact-mismatch")
@@ -1973,6 +2008,9 @@ class QwenAuditService:
                     image_transfers=(
                         None if image_calls is None else image_calls[index - 1].image_transfers
                     ),
+                    picture_proof=(
+                        None if pictures is None else hashlib.sha256(pictures).hexdigest()
+                    ),
                 )
             )
         if not stage_sequence_valid(
@@ -1982,7 +2020,7 @@ class QwenAuditService:
             region_attempt=region_attempt,
         ):
             raise AuditExecutionError("audit-call-sequence-invalid")
-        return AuditExecutionReceiptV2(
+        receipt = AuditExecutionReceiptV2(
             provider_id=cast(CloudAuditProvider, self._provider_id),
             evidence_source=cast(
                 CloudAuditEvidenceSource, AUDIT_EVIDENCE_SOURCES[self._provider_id]
@@ -1996,6 +2034,11 @@ class QwenAuditService:
             calls=tuple(calls),
             anchor_observation=anchor_observation,
         )
+        # The receipt must say what the records stored at dispatch say, and every reply name must
+        # bind its stage and position.
+        if audit_receipt_view(receipt).picture_evidence != "bound":
+            raise AuditExecutionError("audit-response-artifact-mismatch")
+        return receipt
 
     def _ask(self, client: QwenClient, kind: str, **arguments: Any) -> Any:
         """One validated call; a cloud adapter is also told which call of the audit this is."""
@@ -2159,6 +2202,7 @@ class QwenAuditService:
         route_index: int | None = None,
         namespace: str | None = None,
         region_attempt: int | None = None,
+        picture_records: Sequence[bytes | None] = (),
     ) -> tuple[ArtifactRecord, ...]:
         try:
             return self._persist_raw_responses(
@@ -2167,21 +2211,75 @@ class QwenAuditService:
                 route_index=route_index,
                 namespace=namespace,
                 region_attempt=region_attempt,
+                picture_records=picture_records,
             )
         except AuditExecutionError:
             raise
         except (ArtifactRegistrationError, OSError, ValueError) as error:
             raise AuditExecutionError("raw-response-persistence-failed") from error
 
-    def _persist_raw_responses(
+    def _require_storable_replies(
         self,
         request: CorrectionRequest,
-        responses: Sequence[OwnedRawResponse],
         *,
         route_index: int | None = None,
         namespace: str | None = None,
         region_attempt: int | None = None,
-    ) -> tuple[ArtifactRecord, ...]:
+    ) -> None:
+        """Refuse a cloud audit before its client opens when its replies could not be stored.
+
+        Check the receipt path bound and exercise staging and no-clobber publication at maximum
+        name width in the actual response directory.
+        """
+
+        if self._provider_id == PROVIDER_LOCAL:
+            return
+        try:
+            directory, id_prefix = self._response_namespace(
+                request,
+                route_index=route_index,
+                namespace=namespace,
+                region_attempt=region_attempt,
+            )
+            target = directory / longest_audit_artifact_name()
+            unknown = "0" * 64
+            artifact = self._reply_artifact(request, id_prefix, target, 1, unknown)
+            AuditCallRecord(
+                stage=STAGE_OBSERVATIONS,
+                prompt_revision=STAGE_OBSERVATIONS,
+                call_id_sha256=unknown,
+                request_sha256=unknown,
+                response_sha256=unknown,
+                response_artifact_relative_path=artifact.relative_path,
+                answering_model_id=self._configured_model_id or "",
+                identity_verified=True,
+            )
+            # Preserve the checked width and extension. A leading dot is outside the reply grammar.
+            probe = target.with_name(f".{target.name[1:]}")
+            with self._artifacts.publication():
+                created: list[Path] = []
+                try:
+                    self._create_response_directory(directory, created)
+                    self._write_private_file_once(probe, probe.name.encode("ascii"), probe=True)
+                finally:
+                    for owned_directory in reversed(created):
+                        with suppress(OSError):
+                            owned_directory.rmdir()
+        except AuditExecutionError:
+            raise
+        except (ArtifactRegistrationError, OSError, ValueError) as error:
+            raise AuditExecutionError("raw-response-path-unavailable") from error
+
+    def _response_namespace(
+        self,
+        request: CorrectionRequest,
+        *,
+        route_index: int | None,
+        namespace: str | None,
+        region_attempt: int | None,
+    ) -> tuple[Path, str]:
+        """The directory (not created here) and the identifier prefix of one reply namespace."""
+
         run_directory = self._paths.resolve(
             request.output_dir,
             approved_directories={"runs"},
@@ -2207,13 +2305,66 @@ class QwenAuditService:
             # so each route keeps its own directory and identifier namespace.
             response_directory = response_directory / f"replan-{route_index:02d}"
             id_prefix = f"vlm-r{route_index}"
-        response_directory.mkdir(parents=True, exist_ok=True)
-        # Decision 551 rule: resolve again after creation, so a link planted in the run between
-        # the first resolve and ``mkdir`` is caught instead of followed.
+        return response_directory, id_prefix
+
+    def _create_response_directory(self, response_directory: Path, created: list[Path]) -> None:
         if self._paths.resolve(response_directory, approved_directories={"runs"}) != (
             response_directory
         ):
             raise AuditExecutionError("raw-response-path-conflict")
+        missing: list[Path] = []
+        directory = response_directory
+        while not directory.exists():
+            missing.append(directory)
+            directory = directory.parent
+        if not directory.is_dir():
+            raise NotADirectoryError(directory)
+        for directory in reversed(missing):
+            try:
+                directory.mkdir()
+            except FileExistsError:
+                if not directory.is_dir():
+                    raise
+            else:
+                created.append(directory)
+        # Decision 551: check containment again after creation and before writing any files.
+        if self._paths.resolve(response_directory, approved_directories={"runs"}) != (
+            response_directory
+        ):
+            raise AuditExecutionError("raw-response-path-conflict")
+
+    def _reply_artifact(
+        self, request: CorrectionRequest, id_prefix: str, target: Path, index: int, digest: str
+    ) -> ArtifactRecord:
+        """The ownership record of reply ``index`` of a namespace."""
+
+        # The registry is shared by all jobs and greedy decoding can reproduce an
+        # identical reply for another job, so the ID binds the owner as well.
+        owned_digest = hashlib.sha256(
+            request.request_id.encode("utf-8") + b"\x00" + digest.encode("ascii")
+        ).hexdigest()
+        return ArtifactRecord(
+            artifact_id=f"{id_prefix}-{owned_digest[:24]}-{index}",
+            owner_job_id=request.request_id,
+            kind=ArtifactKind.AUDIT_RECORD,
+            run_directory=request.output_dir,
+            relative_path=target.relative_to(self._paths.root).as_posix(),
+            sha256=digest,
+        )
+
+    def _persist_raw_responses(
+        self,
+        request: CorrectionRequest,
+        responses: Sequence[OwnedRawResponse],
+        *,
+        route_index: int | None = None,
+        namespace: str | None = None,
+        region_attempt: int | None = None,
+        picture_records: Sequence[bytes | None] = (),
+    ) -> tuple[ArtifactRecord, ...]:
+        response_directory, id_prefix = self._response_namespace(
+            request, route_index=route_index, namespace=namespace, region_attempt=region_attempt
+        )
         artifacts: list[ArtifactRecord] = []
         for index, response in enumerate(responses, start=1):
             if response.owner_run_id != request.request_id:
@@ -2221,25 +2372,26 @@ class QwenAuditService:
             digest = hashlib.sha256(response.content.encode("utf-8")).hexdigest()
             if digest != response.sha256:
                 raise AuditExecutionError("raw-response-hash-mismatch")
-            name = f"{response.stage}-{index:02d}-{digest[:16]}.txt"
-            target = response_directory / name
-            self._write_private_file_once(target, response.content.encode("utf-8"))
-            relative = target.relative_to(self._paths.root).as_posix()
-            # The registry is shared by all jobs and greedy decoding can reproduce an
-            # identical reply for another job, so the ID binds the owner as well.
-            owned_digest = hashlib.sha256(
-                request.request_id.encode("utf-8") + b"\x00" + digest.encode("ascii")
-            ).hexdigest()
-            artifact = ArtifactRecord(
-                artifact_id=f"{id_prefix}-{owned_digest[:24]}-{index}",
-                owner_job_id=request.request_id,
-                kind=ArtifactKind.AUDIT_RECORD,
-                run_directory=request.output_dir,
-                relative_path=relative,
-                sha256=digest,
-            )
-            self._artifacts.register(artifact)
-            artifacts.append(artifact)
+            target = response_directory / audit_artifact_name(response.stage, index, digest)
+            artifacts.append(self._reply_artifact(request, id_prefix, target, index, digest))
+        # Serialize publication across audit instances sharing the registry. Provider calls run
+        # outside this section. An overlapping repeat must verify both the owner and the bytes.
+        with self._artifacts.publication():
+            held = {item.artifact_id: item for item in self._artifacts.for_job(request.request_id)}
+            for artifact in artifacts:
+                if held.get(artifact.artifact_id, artifact) != artifact:
+                    raise AuditExecutionError("raw-response-path-conflict")
+            self._create_response_directory(response_directory, [])
+            for artifact, response in zip(artifacts, responses, strict=True):
+                self._write_private_file_once(
+                    self._paths.root / artifact.relative_path, response.content.encode("utf-8")
+                )
+                if artifact.artifact_id not in held:
+                    self._artifacts.register(artifact)
+            for record in picture_records:
+                if record is not None:
+                    name = audit_picture_record_name(hashlib.sha256(record).hexdigest())
+                    self._write_private_file_once(response_directory / name, record)
         return tuple(artifacts)
 
     def _save_audit_diagnostics(
@@ -2256,52 +2408,59 @@ class QwenAuditService:
             directory = (
                 self._paths.resolve(request.output_dir, approved_directories={"runs"}) / "vlm"
             )
-            directory.mkdir(parents=True, exist_ok=True)
-            if self._paths.resolve(directory, approved_directories={"runs"}) != directory:
-                return
-            for stem, text in (
-                ("requirement_ledger", ledger.model_dump_json()),
-                ("audit_plan", plan.model_dump_json()),
-            ):
-                content = text.encode("utf-8")
-                digest = hashlib.sha256(content).hexdigest()[:16]
-                self._write_private_file_once(directory / f"{stem}-{digest}.json", content)
+            with self._artifacts.publication():
+                self._create_response_directory(directory, [])
+                for stem, text in (
+                    ("requirement_ledger", ledger.model_dump_json()),
+                    ("audit_plan", plan.model_dump_json()),
+                ):
+                    content = text.encode("utf-8")
+                    digest = hashlib.sha256(content).hexdigest()[:16]
+                    self._write_private_file_once(directory / f"{stem}-{digest}.json", content)
         except (AuditExecutionError, OSError, ValueError):
             return
 
     @staticmethod
-    def _write_private_file_once(target: Path, content: bytes) -> None:
-        content_digest = hashlib.sha256(content).hexdigest()
-
+    def _write_private_file_once(target: Path, content: bytes, *, probe: bool = False) -> None:
         def require_same_content() -> None:
-            if not (
-                target.is_file()
-                and hashlib.sha256(target.read_bytes()).hexdigest() == content_digest
+            if (
+                target.is_symlink()
+                or not target.is_file()
+                or hashlib.sha256(target.read_bytes()).digest() != hashlib.sha256(content).digest()
             ):
                 raise AuditExecutionError("raw-response-path-conflict")
 
-        if target.is_symlink():
-            raise AuditExecutionError("raw-response-path-conflict")
-        if target.exists():
+        if not probe and (target.is_symlink() or target.exists()):
             require_same_content()
             return
-        partial = target.with_name(f".{target.name}.{uuid4().hex}.part")
-        descriptor: int | None = None
+        partial = _staging_path(target)
+        # Cleanup owns this name only after the exclusive open succeeds.
+        descriptor = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            descriptor = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(descriptor, "wb", closefd=True) as handle:
-                descriptor = None
-                handle.write(content)
-                handle.flush()
-                os.fsync(handle.fileno())
+            try:
+                with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                    handle.write(content)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            finally:
+                os.close(descriptor)
             # No-clobber publication (R3-STORE-1): a concurrent writer of the same name
             # may win; identical bytes are then the same response, anything else conflicts.
-            if not publish_no_clobber(partial, target):
+            if publish_no_clobber(partial, target):
+                if probe:
+                    target.unlink()
+            elif probe:
+                raise FileExistsError(target)
+            else:
                 require_same_content()
         finally:
-            if descriptor is not None:
-                os.close(descriptor)
             partial.unlink(missing_ok=True)
+
+
+def _staging_path(target: Path) -> Path:
+    """A private name beside ``target`` for the bytes that are published under it."""
+
+    return target.with_name(f".{target.name}.{uuid4().hex}.part")
 
 
 def managed_qwen_audit_service(

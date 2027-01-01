@@ -37,6 +37,7 @@ from tests.unit import test_cloud_audit_features as cloud
 from tests.unit import test_missing_object_placement as placement
 from tests.unit.audit_provider_rig import (
     audit_ledger_row_count,
+    claude_audit,
     cloud_invocation,
     gemini_audit,
 )
@@ -47,6 +48,12 @@ from tests.unit.test_free_region_votes import added_object_case
 from tests.unit.test_observation_audit import ScriptedTransport, observations
 from tests.unit.test_observation_audit import ledger as trusted_ledger
 from tests.unit.test_openai_audit_enhancement import user_parts
+from tests.unit.test_rotated_picture_checks import (
+    UNTURNABLE,
+    SpyLoader,
+    displayed_size,
+    unturnable,
+)
 
 pytestmark = [
     pytest.mark.usefixtures("no_network"),
@@ -130,7 +137,12 @@ def _tagged_source(root: Path, orientation: int, declared: tuple[int, int]) -> A
     exif[274] = orientation
     with Image.new("RGB", (64, 32), "red") as picture, io.BytesIO() as output:
         picture.save(output, format="PNG", exif=exif)
-        data = output.getvalue()
+        return _with_source(invoked, output.getvalue(), declared)
+
+
+def _with_source(
+    invoked: AuditInvocation, data: bytes, declared: tuple[int, int]
+) -> AuditInvocation:
     Path(invoked.source_image.path).write_bytes(data)
     digest = hashlib.sha256(data).hexdigest()
     width, height = declared
@@ -144,7 +156,7 @@ def _tagged_source(root: Path, orientation: int, declared: tuple[int, int]) -> A
     )
 
 
-@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("provider", ["openai", "gemini", "claude"])
 @pytest.mark.parametrize("orientation", range(1, 9))
 def test_a_rotated_source_is_audited_upright(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, orientation: int
@@ -153,37 +165,81 @@ def test_a_rotated_source_is_audited_upright(
     displayed = (32, 64) if orientation in {5, 6, 7, 8} else (64, 32)
     invoked = _tagged_source(project_tmp, orientation, displayed)
     replies = [json.dumps(observations(*ALL_MET))]
-    if provider == "gemini":
-        audit = gemini_audit(project_tmp, replies, invoked=invoked)
-    else:
-        audit = openai_audit(project_tmp, replies, invoked, monkeypatch)
+    audit = _lane_audit(provider, project_tmp, replies, invoked, monkeypatch)
     execution = audit.service.audit(invoked)
     receipt = execution.audit_receipt
     assert isinstance(receipt, AuditExecutionReceiptV2)
+    (body,) = audit.sdk_calls()
     if provider == "openai":
-        ((record,),) = [call.image_transfers or () for call in receipt.calls]
-        assert record.original_sha256 == invoked.source_image.manifest.sha256
-        assert (record.original_width, record.original_height) == displayed
-        assert (record.transfer_width, record.transfer_height) == displayed
-        ((_, sent),) = shown(audit.sdk_calls()[0])
-        with Image.open(io.BytesIO(sent)) as opened:
-            assert opened.size == displayed and opened.getexif().get(274, 1) == 1
+        ((_, sent),) = shown(body)
+    elif provider == "claude":
+        (sent,) = [
+            base64.b64decode(block["source"]["data"])
+            for block in body["messages"][0]["content"]
+            if block["type"] == "image"
+        ]
+    else:
+        (sent,) = [
+            part.inline_data.data for part in body["contents"].parts if part.inline_data is not None
+        ]
+    with Image.open(io.BytesIO(sent)) as opened:
+        assert opened.size == displayed and opened.getexif().get(274, 1) == 1
+    (record,) = [item for call in receipt.calls for item in call.image_transfers or ()]
+    assert record.original_sha256 == invoked.source_image.manifest.sha256
+    assert record.transfer_sha256 == hashlib.sha256(sent).hexdigest()
+    assert (record.original_width, record.original_height) == displayed
+    assert (record.transfer_width, record.transfer_height) == displayed
     cloud.verify(audit, invoked, execution)
 
 
+def _lane_audit(
+    provider: str,
+    root: Path,
+    replies: list[str],
+    invoked: AuditInvocation,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    if provider == "openai":
+        return openai_audit(root, replies, invoked, monkeypatch)
+    if provider == "gemini":
+        return gemini_audit(root, replies, invoked=invoked)
+    return claude_audit(root, replies)
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini", "claude"])
 @pytest.mark.parametrize(("orientation", "declared"), [(6, (64, 32)), (1, (32, 64)), (3, (32, 64))])
 def test_a_source_whose_manifest_is_not_its_displayed_size_is_never_sent(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
+    provider: str,
     orientation: int,
     declared: tuple[int, int],
 ) -> None:
     invoked = _tagged_source(project_tmp, orientation, declared)
-    audit = openai_audit(project_tmp, [], invoked, monkeypatch)
+    audit = _lane_audit(provider, project_tmp, [], invoked, monkeypatch)
     with pytest.raises(AuditExecutionError) as refused:
         audit.service.audit(invoked)
     assert refused.value.code == "audit_image_unreadable"
     assert audit.sdk_calls() == [] and audit.ledger_rows() == []
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini", "claude"])
+@pytest.mark.parametrize("kind", UNTURNABLE)
+def test_a_source_that_cannot_be_turned_is_refused_before_key_and_spend(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, provider: str, kind: str
+) -> None:
+    invoked = replace(
+        cloud_invocation(project_tmp), trusted_requirement_ledger=trusted_ledger(tagged=True)
+    )
+    invoked = _with_source(invoked, unturnable(kind)[0], displayed_size(6))
+    audit = _lane_audit(provider, project_tmp, ["never sent"], invoked, monkeypatch)
+    with pytest.raises(AuditExecutionError):
+        audit.service.audit(invoked)
+    assert audit.sdk_calls() == [] and audit.ledger_rows() == []
+    if provider == "gemini":
+        assert SpyLoader.reads == audit.rig.builds == []
+    elif provider == "claude":
+        assert not audit.extra["factory"].calls
 
 
 @pytest.mark.parametrize("max_images", [2, 3])

@@ -603,8 +603,10 @@ BASE_LEDGER_STACK: Final = {
     # Decision 1214 (T64 slice A) lets a caller's deadline refuse the dispatch mark under the lock
     # and lets the SOURCE count owner release a mark it never sent; 52bf0095... is the sha before
     # it. A call that is not late writes the same rows, and no table or reservation rule changed.
+    # Decisions 1215/1221 (T64 slice E) add the read-only ``escalation_pictures_held`` (one SELECT
+    # over settled rows); d59cba58... is the sha before it. Nothing else in the file changed.
     "src/image_correction/claude_call_ledger.py": (
-        "d59cba588deab7ef4ef967c7545534dcc6821232010124c99d479d6fe117d498"
+        "82491d9717fc9f02634a4acfb326bf444fa6e17d5c4488944f0f7824e4e408fb"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"

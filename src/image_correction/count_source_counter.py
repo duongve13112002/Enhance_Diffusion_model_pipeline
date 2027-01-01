@@ -40,9 +40,11 @@ from image_correction.call_limits import valid_limit
 from image_correction.count_source import (
     COUNT_SOURCE_SCHEMA,
     ConceptBasis,
+    CounterPicture,
     CountSourceRecord,
     CountSourceStatus,
     SourceCounterIdentity,
+    counter_picture,
     reusable,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
@@ -283,6 +285,10 @@ class SourceCounter(Protocol):
         original_prompt_sha256: str | None = None,
     ) -> tuple[CountSourceRecord, ...]: ...
 
+    def picture_held(self, record: CountSourceRecord) -> bool:
+        """Whether this counter's durable call record shows the picture ``record`` names."""
+        ...
+
 
 class _ValidatingClient(Protocol):
     def request_validated(
@@ -311,6 +317,7 @@ def _record(
     monotonic: Callable[[], float],
     count: int | None = None,
     response_sha256: str | None = None,
+    picture: CounterPicture | None = None,
 ) -> CountSourceRecord:
     return CountSourceRecord(
         schema_version=COUNT_SOURCE_SCHEMA,
@@ -327,6 +334,7 @@ def _record(
         counter=identity.kind,
         counter_identity_sha256=identity.sha256,
         counter_response_sha256=response_sha256,
+        counter_picture=picture,
     )
 
 
@@ -503,8 +511,19 @@ class VlmSourceCounter:
         if not result.raw_responses or _remaining(deadline_monotonic, self._monotonic) is None:
             return record(target, "counter_failed")
         response = str(result.raw_responses[-1].sha256)
+        picture = counter_picture(
+            result.raw_responses[-1].image_transfers, source_sha256=source.sha256
+        )
+        if picture is None:
+            return record(target, "counter_failed")
         count = result.value
-        return record(target, _answered(count), count=count, response_sha256=response)
+        return record(
+            target, _answered(count), count=count, response_sha256=response, picture=picture
+        )
+
+    def picture_held(self, record: CountSourceRecord) -> bool:
+        # A local call has no call ledger: the stored record is its only durable record.
+        return record.counter_picture is not None
 
 
 def _run_coroutine(factory: Callable[[], Any]) -> Any:
@@ -689,7 +708,29 @@ class ClaudeSourceCounter:
         count = completed.value
         if count is not None and type(count) is not int:
             return record(target, "counter_failed")
-        return record(target, _answered(count), count=count, response_sha256=completed.sha256)
+        picture = counter_picture(completed.receipt.get("images", ()), source_sha256=source.sha256)
+        if picture is None:
+            return record(target, "counter_failed")
+        return record(
+            target, _answered(count), count=count, response_sha256=completed.sha256, picture=picture
+        )
+
+    def picture_held(self, record: CountSourceRecord) -> bool:
+        from image_correction.claude_call_ledger import ClaudeLedgerError
+        from image_correction.claude_settings import CLAUDE_COUNT_ROLE
+
+        picture = record.counter_picture
+        if picture is None or record.counter_response_sha256 is None:
+            return False
+        try:
+            return self._controller.ledger.escalation_pictures_held(
+                record.job_id,
+                CLAUDE_COUNT_ROLE,
+                response_sha256=record.counter_response_sha256,
+                pictures=((picture.original_sha256, picture.transfer_sha256),),
+            )
+        except ClaudeLedgerError:  # An unreadable ledger proves nothing: the count is asked again.
+            return False
 
 
 class GeminiSourceCounter:
@@ -824,6 +865,7 @@ class GeminiSourceCounter:
         if attempt > 0:
             id_parts += (f"attempt-{attempt}",)
         user_text = source_count_user_text(target[1])
+        seen = ReplyCapture()
 
         async def call() -> Any:
             provider = self._provider
@@ -849,7 +891,7 @@ class GeminiSourceCounter:
                 job_id=job_id,
                 deadline=deadline,
                 role_cap=self._max_calls_per_job,
-                seen=ReplyCapture(),
+                seen=seen,
                 is_active=active,
             )
 
@@ -869,13 +911,33 @@ class GeminiSourceCounter:
         if not reply.identity_verified:
             # Billed, but a reply that does not prove the profile's model is no evidence.
             return record(target, "counter_failed")
+        picture = counter_picture(seen.image_transfers, source_sha256=source.sha256)
+        if picture is None:
+            return record(target, "counter_failed")
         try:
             count = parse_source_count(
                 loads_bounded(reply.content, max_depth=MAX_REQUEST_JSON_DEPTH)
             )
         except Exception:
             return record(target, "counter_failed", response_sha256=reply.sha256)
-        return record(target, _answered(count), count=count, response_sha256=reply.sha256)
+        return record(
+            target, _answered(count), count=count, response_sha256=reply.sha256, picture=picture
+        )
+
+    def picture_held(self, record: CountSourceRecord) -> bool:
+        from image_correction.gemini_vlm_ledger import GeminiVlmLedgerError
+
+        picture = record.counter_picture
+        if picture is None or record.counter_response_sha256 is None:
+            return False
+        try:
+            return self._provider.pictures_held(
+                record.job_id,
+                response_sha256=record.counter_response_sha256,
+                pictures=((picture.original_sha256, picture.transfer_sha256),),
+            )
+        except GeminiVlmLedgerError:  # An unreadable ledger proves nothing: it is asked again.
+            return False
 
 
 def run_counter_sources(
@@ -893,7 +955,8 @@ def run_counter_sources(
     """Count each target with ``counter``, or reuse an equal earlier answered record.
 
     The reuse key is the job, the source digest, the requirement id, the folded entity
-    text and the counter's kind and identity digest (``count_source.reusable``); two
+    text and the counter's kind and identity digest (``count_source.reusable``), and the
+    counter's own call record must show the picture the record names (``picture_held``); two
     different earlier answers for one key are doubt, so the counter is asked again. The
     counter is told how many earlier attempts each target had (``attempts``), so a Claude
     re-ask is a new ledger call instead of a refused reuse of the first call id.
@@ -917,6 +980,7 @@ def run_counter_sources(
                 provenance=None,
                 counter=counter.identity,
             )
+            and counter.picture_held(item)
         ]
         if found and all(item.count == found[0].count for item in found):
             records[target[0]] = found[0].model_copy(

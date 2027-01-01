@@ -299,12 +299,11 @@ def test_provenance_relation_cannot_be_spoofed() -> None:
 
 
 @pytest.mark.parametrize("orientation", [None, *range(1, 9)])
-def test_public_audit_exif_acceptance_and_precise_refusal(
+def test_public_audit_accepts_every_exif_orientation(
     tmp_path: Path, orientation: int | None
 ) -> None:
     import json
 
-    from image_correction.audit_service import AuditExecutionError
     from tests.unit.audit_provider_rig import claude_audit, cloud_invocation
     from tests.unit.test_observation_audit import observations
 
@@ -318,42 +317,35 @@ def test_public_audit_exif_acceptance_and_precise_refusal(
         )
     )
     audit = claude_audit(tmp_path, [reply])
-    if orientation not in (None, 1):
-        with pytest.raises(AuditExecutionError) as refusal:
-            audit.service.audit(invoked)
-        assert refusal.value.code == "audit_spatial_exif_not_canonical"
-        assert not audit.sdk_calls() and audit.ledger_rows() == []
-    else:
-        assert audit.service.audit(invoked).audit_receipt is not None
-        assert audit.ledger_rows() == [("audit", "succeeded")]
+    assert audit.service.audit(invoked).audit_receipt is not None
+    assert audit.ledger_rows() == [("audit", "succeeded")]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("orientation", [None, *range(1, 9)])
-async def test_public_verifier_exif_acceptance_and_precise_refusal(
+async def test_public_verifier_accepts_every_exif_orientation(
     tmp_path: Path, orientation: int | None
 ) -> None:
     import json
 
     from image_correction.editor_contracts import ImageDescriptor, ImagePayload
-    from image_correction.visual_verifier import VisualVerifierError
 
     invoked = verification_request()
     if orientation is not None:
         supplied = image(size=(5, 3), orientation=orientation)
+        width, height = (3, 5) if orientation in (5, 6, 7, 8) else (5, 3)
         descriptor = ImageDescriptor.model_validate(
             invoked.source.descriptor.model_dump()
             | {
                 "sha256": supplied.sha256,
                 "media_type": supplied.media_type,
                 "byte_count": len(supplied.data),
+                "size": {"width": width, "height": height},
             }
         )
         source = ImagePayload(descriptor=descriptor, data=supplied.data)
         invoked = invoked.model_copy(update={"source": source})
-    transport, budget, factory = client(
-        tmp_path, fake=FakeClient(message(json.dumps(valid_output())))
-    )
+    transport, budget, _ = client(tmp_path, fake=FakeClient(message(json.dumps(valid_output()))))
     cloud = ClaudeVisualVerifierTransport(transport, allow_cloud=True)
     verifier = VisualVerifier(
         ROOT,
@@ -371,16 +363,8 @@ async def test_public_verifier_exif_acceptance_and_precise_refusal(
         cloud,
     )
     try:
-        if orientation not in (None, 1):
-            with pytest.raises(
-                VisualVerifierError, match="canonicalize the source upstream"
-            ) as refusal:
-                await verifier.verify_live(invoked)
-            assert refusal.value.code == "claude_spatial_exif_not_canonical"
-            assert not factory.calls and budget.counts()["consumed_or_held"] == 0
-        else:
-            report = await verifier.verify_live(invoked)
-            assert report.provenance.is_trusted_verifier and budget.counts()["successful"] == 1
+        report = await verifier.verify_live(invoked)
+        assert report.provenance.is_trusted_verifier and budget.counts()["successful"] == 1
     finally:
         cloud.close()
 

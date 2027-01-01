@@ -14,7 +14,8 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -966,6 +967,7 @@ def test_wire_alias_path_b_end_to_end_records_and_verifies_model_identity(
     from image_correction.auto_reference_artifacts import StoredReply, store_replies
     from image_correction.auto_reference_stage import (
         AutoReferenceStage,
+        _cloud_placement_calls,
         _cloud_placement_receipt,
     )
     from image_correction.automatic_placement import accept_automatic_placement
@@ -1253,7 +1255,9 @@ def test_wire_alias_path_b_end_to_end_records_and_verifies_model_identity(
         request=request,
         ledger=ledger,
         plan=stopped_plan,
-        responses=(cloud_reply,),
+        provider="claude",
+        # Labelled: this check is about the model names, so the call shows no picture.
+        calls=_cloud_placement_calls((cloud_reply,), cast(Any, SimpleNamespace(images=()))),
     )
     assert cloud_receipt.model_id == "claude-haiku-5-5"
     assert cloud_receipt.calls[0].answering_model_id == "claude-haiku-5-5"

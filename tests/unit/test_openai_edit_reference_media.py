@@ -13,7 +13,7 @@ import pytest
 from hypothesis import given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
-from PIL import Image
+from PIL import Image, ImageOps
 
 from image_correction.auto_reference_access import AutomaticReferenceImage, AutoReferenceBlob
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
@@ -130,6 +130,11 @@ def verified_assets(refs: tuple[UserSuppliedReference, ...]) -> CorrectionReques
     )
 
 
+def displayed(data: bytes) -> ImageSize:
+    with Image.open(io.BytesIO(data)) as opened, ImageOps.exif_transpose(opened) as upright:
+        return ImageSize(width=upright.width, height=upright.height)
+
+
 def observation(refs: tuple[UserSuppliedReference, ...]) -> VisualVerificationRequest:
     visual = verification_request()
     attachments = tuple(
@@ -143,7 +148,7 @@ def observation(refs: tuple[UserSuppliedReference, ...]) -> VisualVerificationRe
                     role=ImageRole.REFERENCE,
                     sha256=ref.sha256,
                     media_type=ImageMediaType(ref.media_type),
-                    size=ImageSize(width=5, height=3),
+                    size=displayed(ref.data),
                     byte_count=len(ref.data),
                 ),
                 data=ref.data,
@@ -208,7 +213,7 @@ def test_no_user_references_needs_no_media_proof_or_new_slots(mode: EditReferenc
 
 
 def test_only_explicitly_enabled_mode_accepts_the_exact_static_reference_tail() -> None:
-    refs = (picture(7), picture(11, orientation=1))
+    refs = (picture(7), picture(11, orientation=6))
     assets = verified_assets(refs)
     observed = observation(refs)
     sent = wire(observed)
@@ -372,7 +377,7 @@ def test_preflight_refuses_foreign_or_changed_durable_assets(changed: str) -> No
 @pytest.mark.parametrize("limit", ["selection", "vision", "mime", "exif"])
 def test_preflight_uses_the_configured_limits_before_candidate_work(limit: str) -> None:
     # A JPEG with the identity orientation is refused only when the profile sends PNG alone.
-    ref = picture(13, orientation=1 if limit == "mime" else 6)
+    ref = picture(13, orientation=1 if limit == "mime" else 9)
     if limit in {"selection", "vision"}:
         ref = picture(17, size=(9, 9))
     assets = verified_assets((ref,))

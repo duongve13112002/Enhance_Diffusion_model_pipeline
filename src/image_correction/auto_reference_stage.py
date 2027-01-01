@@ -52,6 +52,9 @@ from image_correction.audit_receipt import (
     STAGE_PLACEMENT,
     AuditCallRecord,
     AuditExecutionReceiptV2,
+    audit_picture_proof,
+    bind_image_transfers,
+    stored_reply_locator,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.auto_reference_artifacts import (
@@ -222,6 +225,7 @@ from image_correction.reference_judge_providers import GeminiReferenceJudge, bou
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.reviewed_placement import PendingPlacementEvidence
 from image_correction.vlm_backends import VlmBackendDefinition
+from image_correction.vlm_prompts import RenderedVlmPrompt
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 
 # Protocol-bound retrieval-failure codes recorded in evidence (never exception text).
@@ -1575,9 +1579,28 @@ class AutoReferenceStage:
         finally:
             PLACEMENT_ALLOW_CLOUD.reset(cloud_token)
             PLACEMENT_ORIGINAL_PROMPT_SHA256.reset(digest_token)
+        cloud_calls: tuple[AuditCallRecord, ...] = ()
+        if (
+            decided.placement_proposal is not None
+            and decided.placement_prompt is not None
+            and decided.placement_replies
+            and decided.placement_replies[-1].provider_id in {PROVIDER_CLAUDE, PROVIDER_GEMINI}
+        ):
+            cloud_calls = _cloud_placement_calls(
+                decided.placement_replies, decided.placement_prompt
+            )
         placement_replies = tuple(
-            StoredReply(stage="placement", sha256=item.sha256, content=item.content)
-            for item in decided.placement_replies
+            StoredReply(
+                stage="placement",
+                sha256=item.sha256,
+                content=item.content,
+                picture_proof=(
+                    _placement_picture_proof(str(item.provider_id), index, cloud_calls[index - 1])
+                    if cloud_calls
+                    else None
+                ),
+            )
+            for index, item in enumerate(decided.placement_replies, start=1)
         )
         evidence = self._build_evidence(
             request=request,
@@ -1620,12 +1643,13 @@ class AutoReferenceStage:
         if pending is not None:
             assert decided.placement_prompt is not None and decided.placement_replies
             response = decided.placement_replies[-1]
-            if response.provider_id in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+            if cloud_calls:
                 receipt = _cloud_placement_receipt(
                     request=request,
                     ledger=ledger,
                     plan=plan,
-                    responses=decided.placement_replies,
+                    provider=str(response.provider_id),
+                    calls=cloud_calls,
                 )
             else:
                 receipt = QwenAuditExecutionReceipt(
@@ -2181,17 +2205,25 @@ def _binding_identity(requirement_id: str, entry: AutoBundleEntry) -> tuple[str,
     )
 
 
-def _cloud_placement_receipt(
-    *,
-    request: CorrectionRequest,
-    ledger: RequirementLedger,
-    plan: AuditPlan,
-    responses: Sequence[OwnedRawResponse],
-) -> AuditExecutionReceiptV2:
-    """The v2 receipt of a Claude or Gemini placement: every call the stage made, in order.
+def _placement_picture_proof(provider: str, index: int, call: AuditCallRecord) -> str:
+    return audit_picture_proof(
+        provider_id=provider,
+        stage=call.stage,
+        index=index,
+        call_id_sha256=call.call_id_sha256,
+        request_sha256=call.request_sha256,
+        response_sha256=call.response_sha256,
+        image_transfers=call.image_transfers or (),
+    )
 
-    Like the v1 receipt it names stored replies by a protocol-bound locator (the replies live in
-    the stage's own stored artifacts, not in a run directory), so it is bound by digest only.
+
+def _cloud_placement_calls(
+    responses: Sequence[OwnedRawResponse], prompt: RenderedVlmPrompt
+) -> tuple[AuditCallRecord, ...]:
+    """Every call of a Claude or Gemini placement, in order, with the pictures it saw.
+
+    The replies live in the job store, not in a run directory, so each call names its reply by a
+    protocol-bound locator. Locator and stored record both carry the call's picture proof.
     """
 
     first = responses[0]
@@ -2211,20 +2243,44 @@ def _cloud_placement_receipt(
             or response.identity_verified is not True
         ):
             raise ValueError("placement replies do not come from one verified cloud provider")
+        call = AuditCallRecord(
+            stage=STAGE_PLACEMENT,
+            prompt_revision=response.prompt_revision,
+            call_id_sha256=response.call_id_sha256,
+            request_sha256=response.request_sha256,
+            response_sha256=response.sha256,
+            response_artifact_relative_path=stored_reply_locator(index, response.sha256),
+            answering_model_id=answering_model,
+            identity_verified=True,
+            # A schema repair is a text call: it shows no picture.
+            image_transfers=bind_image_transfers(
+                () if response.stage == "schema_repair" else prompt.images,
+                response.image_transfers,
+            ),
+        )
+        proof = _placement_picture_proof(provider, index, call)
         calls.append(
-            AuditCallRecord(
-                stage=STAGE_PLACEMENT,
-                prompt_revision=response.prompt_revision,
-                call_id_sha256=response.call_id_sha256,
-                request_sha256=response.request_sha256,
-                response_sha256=response.sha256,
-                response_artifact_relative_path=(
-                    f"auto-reference-reply/{index:02d}-{response.sha256}"
-                ),
-                answering_model_id=answering_model,
-                identity_verified=True,
+            call.model_copy(
+                update={
+                    "response_artifact_relative_path": stored_reply_locator(
+                        index, response.sha256, proof
+                    )
+                }
             )
         )
+    return tuple(calls)
+
+
+def _cloud_placement_receipt(
+    *,
+    request: CorrectionRequest,
+    ledger: RequirementLedger,
+    plan: AuditPlan,
+    provider: str,
+    calls: tuple[AuditCallRecord, ...],
+) -> AuditExecutionReceiptV2:
+    """The v2 receipt of a Claude or Gemini placement."""
+
     return AuditExecutionReceiptV2(
         provider_id=cast(Literal["claude", "gemini"], provider),
         evidence_source=cast(
@@ -2234,9 +2290,9 @@ def _cloud_placement_receipt(
         source_sha256=request.source_sha256,
         original_prompt_sha256=ledger.original_prompt_sha256,
         plan_sha256=canonical_plan_sha256(plan),
-        model_id=first_model,
+        model_id=calls[0].answering_model_id,
         protocol="observation_first_v1",
-        calls=tuple(calls),
+        calls=calls,
     )
 
 

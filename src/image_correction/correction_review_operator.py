@@ -51,12 +51,14 @@ from image_correction.audit_receipt import (
     configured_audit_identity,
     parse_audit_receipt,
     planner_evidence_source,
+    stored_reply_locator,
     verify_audit_receipt,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.auto_reference_artifacts import (
     StoredReplyError,
     stored_replies,
+    verify_placement_pictures,
     verify_stored_replies,
 )
 from image_correction.auto_reference_negation_judge import (
@@ -3746,15 +3748,18 @@ def _verify_automatic_placement_receipt(
                 or any(stage != STAGE_PLACEMENT for stage in view.stages)
                 or any(model != expected.model_id for model in view.answering_models)
                 or any(
-                    relative != f"{store_prefix}{index:02d}-{digest}" or digest != expected_digest
-                    for index, ((relative, digest), expected_digest) in enumerate(
-                        zip(view.artifacts, response_sha256s, strict=True), start=1
+                    relative != stored_reply_locator(index, digest, proof)
+                    or digest != expected_digest
+                    for index, ((relative, digest), proof, expected_digest) in enumerate(
+                        zip(view.artifacts, view.picture_proofs, response_sha256s, strict=True),
+                        start=1,
                     )
                 )
             ):
                 raise OperatorReviewError("automatic placement cloud store receipt invalid")
         try:
             verify_stored_replies(store, job_id, {"placement": response_sha256s})
+            verify_placement_pictures(store, job_id, view)
             stored_placement = [
                 item for item in stored_replies(store, job_id) if item.stage == "placement"
             ]

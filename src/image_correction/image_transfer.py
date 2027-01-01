@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import struct
+import zlib
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any, Final, Self
@@ -43,6 +46,7 @@ from image_correction.image_headers import (
     ImageOrientationError,
     displayed_image,
     read_image_orientation,
+    read_png_structure,
 )
 
 # Closed refusal codes (protocol-bound vocabulary of a refused transfer).
@@ -88,6 +92,17 @@ _AXIS_SWAPPING_ORIENTATIONS: Final = frozenset({5, 6, 7, 8})
 # Lossless PNG container setting (protocol-bound): it changes only the compressed bytes,
 # never a decoded pixel, and is fixed so the transfer digest is reproducible.
 PNG_COMPRESS_LEVEL: Final = 6
+# Protocol-bound (PNG and Pillow raw modes): per IHDR colour type of a 16-bit colour PNG, the raw
+# modes that give its byte planes. Grey with alpha reads as four plain bytes per pixel.
+_SIXTEEN_BIT_PLANES: Final[Mapping[int, tuple[str, ...]]] = {
+    2: ("RGB;16B", "RGB;16L"),
+    4: ("RGBA",),
+    6: ("RGBA;16B", "RGBA;16L"),
+}
+_PNG_SUB_FILTER: Final = 1
+_PNG_COLOUR_CHUNKS: Final = frozenset(
+    {b"cHRM", b"cICP", b"gAMA", b"iCCP", b"sBIT", b"sRGB", b"tRNS"}
+)
 
 
 class ImageTransferError(ValueError):
@@ -224,6 +239,13 @@ def transfer_entries(
     return [{"stage": stage, "call_id": call_id, **record} for record in records]
 
 
+def transfer_hashes_sha256(hashes: Iterable[tuple[str, str]]) -> str:
+    """One digest of a call's ordered pictures: each original hash with the hash that was sent."""
+
+    pairs = [[original, sent] for original, sent in hashes]
+    return hashlib.sha256(json.dumps(pairs, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
 class ImageTransferLog:
     """Memory-only transfer entries of local VLM calls by owner id, for the job record."""
 
@@ -255,6 +277,61 @@ def encode_png(image: Image.Image, *, icc_profile: bytes | None = None) -> bytes
     with io.BytesIO() as output:
         image.save(output, **options)
         return output.getvalue()
+
+
+def upright_sixteen_bit_png(data: bytes) -> bytes:
+    """The displayed frame of a 16-bit colour PNG, with both bytes of every sample kept.
+
+    Pillow opens these files in an 8-bit mode and keeps only the high byte of a sample
+    (``PngImagePlugin._MODES``, 12.3.0). Its raw decoder modes give each byte plane unchanged, so
+    the planes are turned one by one and written as one 16-bit PNG. Colour chunks are copied as
+    they are. A file that is not 16-bit colour is a ``ValueError``.
+    """
+
+    # Protocol-bound: the IHDR colour type is the byte after the bit depth.
+    if read_png_structure(data).bit_depth != 16 or (colour_type := data[25]) not in (
+        _SIXTEEN_BIT_PLANES
+    ):
+        raise ValueError("PNG is not a 16-bit colour image")
+    planes = []
+    for raw_mode in _SIXTEEN_BIT_PLANES[colour_type]:
+        with Image.open(io.BytesIO(data)) as opened:
+            opened.tile = [tile._replace(args=raw_mode) for tile in opened.tile]
+            with displayed_image(data, opened) as upright:
+                planes.append(np.asarray(upright).copy())
+    height, width = planes[0].shape[:2]
+    samples = planes[0] if len(planes) == 1 else np.stack(planes, axis=-1)
+    rows = samples.reshape(height, -1)
+    # The PNG "Sub" filter: each byte minus the same byte of the pixel to its left (modulo 256).
+    pixel_bytes = rows.shape[1] // width
+    filtered = np.full((height, 1 + rows.shape[1]), _PNG_SUB_FILTER, dtype=np.uint8)
+    filtered[:, 1:] = rows
+    filtered[:, 1 + pixel_bytes :] -= rows[:, :-pixel_bytes]
+    header = struct.pack(">IIBBBBB", width, height, 16, colour_type, 0, 0, 0)
+    return b"".join(
+        (
+            data[:8],
+            _png_chunk(b"IHDR", header),
+            *_png_colour_chunks(data),
+            _png_chunk(b"IDAT", zlib.compress(filtered.tobytes(), PNG_COMPRESS_LEVEL)),
+            _png_chunk(b"IEND", b""),
+        )
+    )
+
+
+def _png_chunk(kind: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+def _png_colour_chunks(data: bytes) -> Iterator[bytes]:
+    """The chunks before the pixel data that say how a sample is read, byte for byte."""
+
+    offset = 8
+    while (kind := data[offset + 4 : offset + 8]) not in {b"IDAT", b"IEND", b""}:
+        end = offset + 12 + int.from_bytes(data[offset : offset + 4], "big")
+        if kind in _PNG_COLOUR_CHUNKS:
+            yield data[offset:end]
+        offset = end
 
 
 def applied_orientation(exif: Mapping[int, Any]) -> int:
@@ -420,14 +497,17 @@ def fit_encoded_image(
 
     A rotated image is always re-encoded upright, also when it fits: a model endpoint need not
     read the orientation tag, and every record and region is in the displayed frame.
-    ``media_type`` is the caller's already-verified type of ``data``. Bytes whose header
-    cannot be parsed but that are within the byte bound pass through unchanged (their size is
-    recorded as 0x0: the bytes were never decoded); bytes that would need re-encoding must decode.
+    ``media_type`` is the caller's already-verified type of ``data``. Bytes that no decoder can
+    identify but that are within the byte bound pass through unchanged (their size is recorded as
+    0x0: the bytes were never decoded). An identified image is never passed on that way: a turn,
+    a scale or an orientation that cannot be read is a refusal.
     """
 
     cap = settings.max_edge_px if edge_cap is None else min(settings.max_edge_px, edge_cap)
+    identified = False
     try:
         with Image.open(io.BytesIO(data)) as opened:
+            identified = True
             orientation = read_image_orientation(data, opened)
             original_size = oriented_size(opened.size, orientation)
             if (
@@ -475,7 +555,7 @@ def fit_encoded_image(
             "image declares more pixels than can be decoded", code=IMAGE_TRANSFER_OVERSIZED
         ) from None
     except (OSError, ValueError, UnidentifiedImageError):
-        if len(data) <= settings.max_transfer_bytes:
+        if not identified and len(data) <= settings.max_transfer_bytes:
             return TransferredImage(data, media_type, 0, 0, _opaque_record(data))
         raise ImageTransferError(
             "image could not be decoded for transfer", code=IMAGE_TRANSFER_UNDECODABLE

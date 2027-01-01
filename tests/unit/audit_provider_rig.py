@@ -16,7 +16,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
 from image_correction.audit_provider_clients import (
@@ -25,6 +25,13 @@ from image_correction.audit_provider_clients import (
     GeminiAuditClient,
     claude_audit_client_context,
     gemini_audit_client_context,
+)
+from image_correction.audit_receipt import (
+    AuditExecutionReceiptV2,
+    audit_artifact_name,
+    audit_picture_record,
+    audit_picture_record_name,
+    parse_audit_receipt,
 )
 from image_correction.audit_reply_failure import AuditReplyCapture
 from image_correction.audit_service import AuditInvocation, QwenAuditService
@@ -258,6 +265,70 @@ def audit_ledger_row_count(audit: CloudAudit) -> int:
     """Rows spent on the audit role (Claude) or stage (Gemini), in any state."""
 
     return sum(name == "audit" for name, _ in audit.ledger_rows())
+
+
+def rename_replies(root: Path, receipt: dict[str, Any]) -> None:
+    """Store each reply and picture record an edited raw receipt now asks for.
+
+    A labelled writer that forges the stored picture records as well: what still refuses the
+    receipt is then a binding other than the pictures.
+    """
+
+    for old, new, record in _name_replies(receipt):
+        (root / new).write_bytes((root / old).read_bytes())
+        name = audit_picture_record_name(hashlib.sha256(record).hexdigest())
+        (root / new).with_name(name).write_bytes(record)
+
+
+def show_source(receipt: dict[str, Any]) -> dict[str, Any]:
+    """Make every call of a raw receipt show the 8x8 SOURCE and name the proof of that.
+
+    Only the receipt changes: no file is written.
+    """
+
+    sides = ("original", "transfer")
+    picture = {f"{side}_{size}": 8 for side in sides for size in ("bytes", "width", "height")}
+    picture |= {f"{side}_sha256": receipt["source_sha256"] for side in sides}
+    for call in receipt["calls"]:
+        call["image_transfers"] = [{"label": "SOURCE", "image_id": "source", **picture}]
+    _name_replies(receipt)
+    return receipt
+
+
+def picture_records(receipt: dict[str, Any]) -> list[bytes]:
+    """The picture record every call of a raw cloud receipt asks for."""
+
+    parsed = parse_audit_receipt(receipt)
+    assert isinstance(parsed, AuditExecutionReceiptV2)
+    return [
+        audit_picture_record(
+            provider_id=parsed.provider_id,
+            stage=call.stage,
+            index=index,
+            call_id_sha256=call.call_id_sha256,
+            request_sha256=call.request_sha256,
+            response_sha256=call.response_sha256,
+            image_transfers=call.image_transfers or (),
+        )
+        for index, call in enumerate(parsed.calls, start=1)
+    ]
+
+
+def _name_replies(receipt: dict[str, Any]) -> list[tuple[str, str, bytes]]:
+    """Make ``receipt`` consistent; return each old and new reply path and the picture record."""
+
+    records = picture_records(receipt)
+    for call, record in zip(receipt["calls"], records, strict=True):
+        call["picture_proof"] = hashlib.sha256(record).hexdigest()
+    text, renamed = json.dumps(receipt), []
+    for index, (call, record) in enumerate(zip(receipt["calls"], records, strict=True), start=1):
+        old = call["response_artifact_relative_path"]
+        name = audit_artifact_name(call["stage"], index, call["response_sha256"])
+        new = PurePosixPath(old).with_name(name).as_posix()
+        text = text.replace(json.dumps(old), json.dumps(new))
+        renamed.append((old, new, record))
+    receipt.update(json.loads(text))
+    return renamed
 
 
 def reply_text(payload: object) -> str:

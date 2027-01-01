@@ -1,6 +1,7 @@
 {
   "schema": "ceiling-compare-review-v1",
   "rows": [
+    {"file": "tests/unit/test_rotated_picture_checks.py", "site": "cast(int, grey.getpixel(at)) > 127", "class": "test-only", "reason": "The assertion separates the dark and bright corners of a synthetic grey picture at the middle of the 8-bit range.", "count": 1, "anchors": [["test_every_lane_and_form_treats_one_kind_of_picture_the_same", "cast(int, grey.getpixel(at)) > 127"]]},
     {"file": "tests/unit/test_count_qualification.py", "site": "OPENAI_PROOF_ROW_BYTES=1024", "class": "test-only", "reason": "The assertion measures the incremental serialized size of a maximal synthetic OpenAI proof row against its protocol allowance.", "count": 1, "anchors": [["test_the_row_byte_bound_covers_the_longest_row", "with_proof - one <= qualification_module.OPENAI_PROOF_ROW_BYTES"]]},
     {"file": "image_correction/count_qualification.py", "site": "OPENAI_PROOF_ROW_BYTES=1024", "class": "protocol-bound", "reason": "The bound accounts for fixed receipt fields and a bounded request identifier in each serialized OpenAI proof row.", "count": 1, "anchors": [["_prepared_run", "report_bytes_bound(count_set.model_dump(mode='json'), trials) + len(trials) * OPENAI_PROOF_ROW_BYTES > MAX_REPORT_BYTES"]]},
     {"file": "image_correction/deterministic_composite.py", "site": "linear <= 0.0031308", "class": "protocol-bound", "reason": "IEC 61966-2-1 puts the knee of the sRGB transfer curve at this linear value.", "count": 1, "anchors": [["_srgb_gamma_sample", "linear <= 0.0031308"]]},

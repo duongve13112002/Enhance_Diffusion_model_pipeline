@@ -38,7 +38,6 @@ from image_correction.claude_capabilities import (
     ClaudeModelCapabilities,
     ClaudePreDispatchError,
     ClaudeSetupError,
-    ClaudeSpatialEvidenceError,
     load_capabilities,
     resolve_claude_storage,
 )
@@ -74,6 +73,7 @@ from image_correction.image_transfer import (
     IMAGE_TRANSFER_MULTIFRAME,
     IMAGE_TRANSFER_OVERSIZED,
     IMAGE_TRANSFER_UNFITTABLE,
+    IMAGE_TRANSFER_UNSUPPORTED_MODE,
     ImageTransferError,
     ImageTransferRecord,
     ImageTransferSettings,
@@ -83,6 +83,7 @@ from image_correction.image_transfer import (
     oriented_size,
     to_eight_bit,
     tone_transform_of,
+    upright_sixteen_bit_png,
 )
 from image_correction.immutables import deep_freeze, deep_thaw
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
@@ -792,6 +793,20 @@ def _contains_escaped_credential(content: str, credential: str) -> bool:
     return credential in decoded
 
 
+def _refuse_rotated_cmyk(opened: Image.Image, orientation: int) -> None:
+    """Every Claude form refuses a rotated CMYK picture, for one reason.
+
+    The API reads JPEG, PNG, GIF and WebP. Only JPEG stores CMYK, and writing the turned picture
+    as a JPEG again changes its samples, so no lossless upright form exists.
+    """
+
+    if orientation != 1 and opened.mode == "CMYK":
+        raise ClaudeImageTransferError(
+            "Claude cannot receive a rotated CMYK image without loss",
+            code=IMAGE_TRANSFER_UNSUPPORTED_MODE,
+        )
+
+
 def _normalise_image(
     image: ClaudeImage,
     model: ClaudeModelCapabilities,
@@ -814,17 +829,16 @@ def _normalise_image(
                     "Claude image format or geometry does not match its manifest"
                 )
             orientation = read_image_orientation(image.data, opened)
-            if spatial_evidence and orientation != 1:
-                raise ClaudeSpatialEvidenceError()
             encoded_width, encoded_height = opened.size
             oriented_geometry = oriented_size(opened.size, orientation)
-            # Existing source registries can declare displayed EXIF geometry.
-            # Both conventions bind the same bytes; only planner context may use it.
-            permitted_geometry = {opened.size}
+            # The answer of a spatial role is read in the displayed frame, so its image must
+            # declare that frame. Planner context may also declare the stored one.
+            permitted_geometry = {oriented_geometry}
             if not spatial_evidence:
-                permitted_geometry.add(oriented_geometry)
+                permitted_geometry.add(opened.size)
             if (image.width, image.height) not in permitted_geometry:
                 raise ClaudeSetupError("Claude image geometry does not match its manifest")
+            _refuse_rotated_cmyk(opened, orientation)
             with displayed_image(image.data, opened) as oriented:
                 exif_present = 274 in opened.getexif()
                 # High-bit-depth samples are rescaled by value range (never clipped).
@@ -939,53 +953,79 @@ def _exact_edit_image(
     transfer: ImageTransferSettings,
     image_count: int,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """Validate the registered attachment without deriving or fitting another image."""
-    from image_correction.image_headers import require_single_frame_image
+    """The registered attachment as it is, or turned upright and changed in no other way.
+
+    A provider ignores the orientation tag, so a rotated attachment is sent as a lossless PNG of
+    its displayed frame. Its manifest has its own revision and binds both identities. It is never
+    scaled: a derivative over a bound is refused like an original over it.
+    """
+    from image_correction.image_headers import read_png_structure, require_single_frame_image
 
     data = image.data
     edge = max(image.width, image.height)
-    if (
-        edge > min(model.max_image_edge, transfer.max_edge_px)
-        or (image_count > model.many_images_threshold and edge > model.many_images_max_edge)
-        or len(data) > transfer.max_transfer_bytes
-        or 4 * ((len(data) + 2) // 3) > model.max_base64_image_bytes
+    if edge > min(model.max_image_edge, transfer.max_edge_px) or (
+        image_count > model.many_images_threshold and edge > model.many_images_max_edge
     ):
         raise ClaudeSetupError("named edit attachment exceeds its transfer bounds")
     try:
         require_single_frame_image(data)
         with Image.open(io.BytesIO(data)) as opened:
-            if (
-                opened.format != _MEDIA_FORMATS[image.media_type]
-                or opened.size != (image.width, image.height)
-                or opened.getexif().get(274, 1) != 1
-            ):
+            orientation = read_image_orientation(data, opened)
+            if opened.format != _MEDIA_FORMATS[image.media_type] or oriented_size(
+                opened.size, orientation
+            ) != (image.width, image.height):
                 raise ValueError("named edit image metadata mismatch")
-            opened.load()
+            if orientation == 1:
+                opened.load()
+                sent, media_type = data, image.media_type
+            else:
+                _refuse_rotated_cmyk(opened, orientation)
+                # The decoder narrows 16-bit colour samples, which is more than a turn.
+                if (
+                    opened.format == "PNG"
+                    and read_png_structure(data).bit_depth == 16
+                    and not opened.mode.startswith("I;16")
+                ):
+                    sent = upright_sixteen_bit_png(data)
+                else:
+                    with displayed_image(data, opened) as upright:
+                        sent = encode_png(upright, icc_profile=upright.info.get("icc_profile"))
+                media_type = "image/png"
+    except ClaudeSetupError:
+        raise
     except (OSError, ValueError, Image.DecompressionBombError):
         raise ClaudeSetupError("named edit attachment is not a canonical image") from None
+    if (
+        len(sent) > transfer.max_transfer_bytes
+        or 4 * ((len(sent) + 2) // 3) > model.max_base64_image_bytes
+    ):
+        raise ClaudeSetupError("named edit attachment exceeds its transfer bounds")
     manifest: dict[str, object] = {
         "label": image.label,
         "image_id": image.image_id,
         "original_sha256": image.sha256,
-        "transfer_sha256": image.sha256,
+        "transfer_sha256": hashlib.sha256(sent).hexdigest(),
         "original_width": image.width,
         "original_height": image.height,
         "width": image.width,
         "height": image.height,
         "original_media_type": image.media_type,
-        "transfer_media_type": image.media_type,
+        "transfer_media_type": media_type,
         "original_bytes": len(data),
-        "bytes": len(data),
+        "bytes": len(sent),
         "transfer_scaled": False,
         "tone_transform": "none",
         "normalization_revision": "named-edit-exact-v1",
     }
+    if orientation != 1:
+        manifest["normalization_revision"] = "named-edit-upright-v1"
+        manifest["exif_orientation"] = orientation
     block: dict[str, object] = {
         "type": "image",
         "source": {
             "type": "base64",
-            "media_type": image.media_type,
-            "data": base64.b64encode(data).decode("ascii"),
+            "media_type": media_type,
+            "data": base64.b64encode(sent).decode("ascii"),
         },
     }
     return block, manifest
@@ -1169,7 +1209,7 @@ class ClaudeStageClient:
                 for image in request.images
             ]
             if (
-                sum(len(image.data) for image in request.images)
+                sum(cast(int, manifest["bytes"]) for _, manifest in fitted)
                 > self.settings.max_total_image_bytes
             ):
                 raise ClaudeSetupError("named edit attachments exceed the transfer byte budget")
@@ -1449,7 +1489,7 @@ class ClaudeStageClient:
                     exact_images=exact_evaluation_candidate,
                 )
             )
-        except (ClaudeImageTransferError, ClaudeSpatialEvidenceError):
+        except ClaudeImageTransferError:
             raise
         except ClaudeSetupError as error:
             record_claude_refusal(

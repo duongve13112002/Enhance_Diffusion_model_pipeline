@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from .audit_plan import RequirementKind
 from .audit_receipt import LiveGeneratedSource
-from .claude_capabilities import ClaudeSetupError, refuse_noncanonical_spatial_exif
 from .correction_jobs import EditReferenceStoreBusyError
 from .editor_contracts import ImagePayload
 from .generation_count_projection import require_blind_generation_count
@@ -186,12 +185,6 @@ def _images(request: ObservationRequest) -> tuple[VisualImageAttachment, ...]:
                 OPENAI_EDIT_REFERENCES_UNSUPPORTED,
                 "The OpenAI picture verifier requires original user reference bytes.",
             )
-        try:
-            refuse_noncanonical_spatial_exif(image.data)
-        except ClaudeSetupError:
-            raise VisualVerifierError(
-                "visual_image_header_invalid", "The image orientation or header is invalid."
-            ) from None
     if isinstance(request, GenerationVerificationRequest):
         return (_attachment(0, "CANDIDATE", candidate),)
     return _attachments(request)

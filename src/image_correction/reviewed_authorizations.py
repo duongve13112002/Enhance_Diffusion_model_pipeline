@@ -53,6 +53,7 @@ from image_correction.audit_receipt import (
     GeneratedSourceGuard,
     GeneratedSourceProof,
     LiveGeneratedSource,
+    audit_receipt_view,
     parse_audit_receipt,
     receipt_planner_source,
     require_reviewed_plan_authority,
@@ -62,7 +63,11 @@ from image_correction.auto_reference_access import (
     AutoReferenceBlob,
     dispatch_scope,
 )
-from image_correction.auto_reference_artifacts import StoredReplyError, verify_stored_replies
+from image_correction.auto_reference_artifacts import (
+    StoredReplyError,
+    verify_placement_pictures,
+    verify_stored_replies,
+)
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.automatic_placement import (
     AutomaticPlacementError,
@@ -957,6 +962,12 @@ class ReviewedExecutionRegistry:
                     job_id,
                     {"placement": auto_references.placement_response_sha256s},
                 )
+                raw_planning = _decode_planning_dict(planning_bytes)
+                verify_placement_pictures(
+                    self._store,
+                    job_id,
+                    audit_receipt_view(parse_audit_receipt(raw_planning.get("placement_receipt"))),
+                )
         except (AutomaticPlacementError, StoredReplyError, ValueError, TypeError) as error:
             raise ReviewedAuthorizationError("automatic placement binding changed") from error
         if (
@@ -1129,6 +1140,7 @@ class ReviewedExecutionRegistry:
             AUDIT_EVIDENCE_SOURCES,
             audit_receipt_view,
             parse_audit_receipt,
+            require_picture_evidence,
         )
         from image_correction.automatic_placement import AUTOMATIC_PROPOSAL_PREFIX
         from image_correction.reviewed_placement import (
@@ -1157,6 +1169,7 @@ class ReviewedExecutionRegistry:
                     max_bytes=correction.service.max_stopped_placement_evidence_bytes,
                 )
                 view = audit_receipt_view(parse_audit_receipt(raw.get("placement_receipt")))
+                require_picture_evidence(view)
                 provider, model, source = view.provider_id, view.model_id, view.evidence_source
             else:
                 proposal = validate_stored_proposal(

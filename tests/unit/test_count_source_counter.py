@@ -37,6 +37,7 @@ from image_correction.claude_call_ledger import (
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import ClaudeStageClient
 from image_correction.claude_escalation import escalation_call_id
+from image_correction.claude_settings import CLAUDE_COUNT_TRIGGER
 from image_correction.config import ClaudeCountRouteSettings
 from image_correction.count_source import (
     CLAUDE_CROSS_CHECK,
@@ -44,6 +45,7 @@ from image_correction.count_source import (
     SAM_CROSS_CHECK,
     UNVERIFIED,
     VLM_CROSS_CHECK,
+    CounterPicture,
     CountSourceRecord,
     SourceCounterIdentity,
     method_admits,
@@ -72,6 +74,7 @@ from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_count_attestation import png
 from tests.unit.test_claude_count_route import _reserve
 from tests.unit.test_claude_escalation import controller_for, ledger_at
+from tests.unit.test_rotated_picture_checks import displayed_size, unturnable
 
 VLM = SourceCounterIdentity("vlm", "1" * 64)
 CLAUDE = SourceCounterIdentity("claude", "2" * 64)
@@ -94,18 +97,25 @@ def source_image(tmp: Path) -> SourceImage:
     )
 
 
-class Raw:
-    """Labelled stand-in of an owned raw response (only its digest is read)."""
+SOURCE_SHA256 = hashlib.sha256(b"test-only source bytes").hexdigest()
+SENT_SHA256 = "5" * 64
+SHOWN = ({"original_sha256": SOURCE_SHA256, "transfer_sha256": SENT_SHA256},)
 
-    def __init__(self, digest: str) -> None:
+
+class Raw:
+    """Labelled stand-in of an owned raw response (its digest and its picture record are read)."""
+
+    def __init__(self, digest: str, image_transfers: tuple[Any, ...] = SHOWN) -> None:
         self.sha256 = digest
+        self.image_transfers = image_transfers
 
 
 class Client:
     """Labelled VLM double of ``QwenClient.request_validated`` for the source count call."""
 
-    def __init__(self, replies: dict[str, Any]) -> None:
+    def __init__(self, replies: dict[str, Any], *, shown: tuple[Any, ...] = SHOWN) -> None:
         self.replies = replies
+        self.shown = shown
         self.prompts: list[Any] = []
 
     def request_validated(self, *, prompt: Any, images: Any, validator: Any, **_: Any) -> Any:
@@ -116,7 +126,7 @@ class Client:
             raise reply
         return QwenValidatedResult(
             value=validator({"count": reply}),
-            raw_responses=(Raw("e" * 64),),  # type: ignore[arg-type]
+            raw_responses=(Raw("e" * 64, self.shown),),  # type: ignore[arg-type]
             repaired=False,
         )
 
@@ -234,17 +244,27 @@ def test_a_counter_of_another_kind_is_refused_at_construction() -> None:
 
 
 class Completion:
-    def __init__(self, value: Any) -> None:
+    def __init__(self, value: Any, shown: tuple[Any, ...] = SHOWN) -> None:
         self.value = value
         self.sha256 = "c" * 64
+        self.receipt = {"images": list(shown)}
 
 
 class Controller:
-    """Labelled double of ``ClaudeEscalationController`` (the ledger is not exercised)."""
+    """Labelled double of ``ClaudeEscalationController``; ``ledger`` is a real one when given."""
 
-    def __init__(self, replies: list[Any], *, allowed: bool = True) -> None:
+    def __init__(
+        self,
+        replies: list[Any],
+        *,
+        allowed: bool = True,
+        shown: tuple[Any, ...] = SHOWN,
+        ledger: Any = None,
+    ) -> None:
         self.replies = list(replies)
         self.allowed = allowed
+        self.shown = shown
+        self.ledger = ledger
         self.calls: list[dict[str, Any]] = []
 
     def allows(self, role: str) -> bool:
@@ -255,7 +275,7 @@ class Controller:
         reply = self.replies.pop(0)
         if isinstance(reply, BaseException):
             raise reply
-        return Completion(validator({"count": reply}))
+        return Completion(validator({"count": reply}), self.shown)
 
 
 def claude_counter(controller: Controller) -> ClaudeSourceCounter:
@@ -608,11 +628,20 @@ def counter_record(
     job_id: str = "job-1",
     source_sha256: str | None = None,
     response: str | None = "e" * 64,
+    pictured: bool = True,
 ) -> CountSourceRecord:
+    """An earlier record; ``pictured=False`` is one stored before the picture was recorded."""
+
+    source = source_sha256 or SOURCE_SHA256
     return CountSourceRecord(
         schema_version=COUNT_SOURCE_SCHEMA,
         job_id=job_id,
-        source_sha256=source_sha256 or hashlib.sha256(b"test-only source bytes").hexdigest(),
+        source_sha256=source,
+        counter_picture=(
+            CounterPicture(original_sha256=source, transfer_sha256=SENT_SHA256)
+            if pictured and response is not None
+            else None
+        ),
         requirement_id=target[0],
         entity_text=target[1],
         sam_provenance=None,
@@ -638,6 +667,7 @@ def counter_record(
         ((counter_record(source_sha256="9" * 64),), False),
         ((counter_record(status="counter_failed", count=None, response=None),), False),
         ((counter_record(), counter_record(count=3)), False),  # two answers are doubt
+        ((counter_record(pictured=False),), False),  # stored before the picture was recorded
     ],
 )
 def test_only_an_equal_answered_record_of_the_same_counter_is_reused(
@@ -746,7 +776,13 @@ def test_a_failed_claude_target_is_asked_again_under_a_new_call_id(
 def test_doubt_between_answers_is_asked_again_and_a_reused_copy_is_not_an_attempt(
     tmp_path: Path,
 ) -> None:
-    controller = Controller([2])
+    class Ledger:
+        """Labelled: every picture is in the call record, so only the doubt decides."""
+
+        def escalation_pictures_held(self, *_: Any, **__: Any) -> bool:
+            return True
+
+    controller = Controller([2], ledger=Ledger())
     source = source_image(tmp_path)
     first = counter_record(identity=CLAUDE)
     other = counter_record(identity=CLAUDE, count=3, response="d" * 64)
@@ -762,6 +798,138 @@ def test_doubt_between_answers_is_asked_again_and_a_reused_copy_is_not_an_attemp
     (call,) = controller.calls
     # One spent attempt (the answered first record); the reused copy spent none.
     assert call["request"].call_id == attempt_id("job-1", source.sha256, "q1", "attempt-1")
+
+
+WRONG_PICTURES: tuple[tuple[Any, ...], ...] = (
+    (),
+    (*SHOWN, *SHOWN),
+    ({"original_sha256": "9" * 64, "transfer_sha256": SENT_SHA256},),
+    ({"original_sha256": SOURCE_SHA256},),
+    ({"original_sha256": SOURCE_SHA256, "transfer_sha256": "not-a-digest"},),
+)
+
+
+@pytest.mark.parametrize("shown", WRONG_PICTURES)
+@pytest.mark.parametrize("kind", ["vlm", "claude"])
+def test_an_answer_without_the_proof_of_its_source_picture_is_failed(
+    tmp_path: Path, kind: str, shown: tuple[Any, ...]
+) -> None:
+    counter: Any = (
+        vlm_counter(Client({"mugs": 2}, shown=shown))
+        if kind == "vlm"
+        else claude_counter(Controller([2], shown=shown))
+    )
+    (record,) = counter.count(
+        TARGETS[:1], job_id="job-1", source=source_image(tmp_path), allow_cloud=True,
+        deadline_monotonic=FAR,
+    )  # fmt: skip
+    assert (record.status, record.count, record.counter_picture) == ("counter_failed", None, None)
+
+
+def test_an_older_record_keeps_its_bytes_and_a_picture_must_be_the_records_source() -> None:
+    old = counter_record(pictured=False)
+    dumped = old.model_dump(mode="json")
+    assert "counter_picture" not in dumped
+    assert CountSourceRecord.model_validate_json(json.dumps(dumped)) == old
+    other = {"original_sha256": "9" * 64, "transfer_sha256": SENT_SHA256}
+    with pytest.raises(ValidationError, match="answer about its source"):
+        CountSourceRecord.model_validate_json(json.dumps(dumped | {"counter_picture": other}))
+
+
+@pytest.mark.parametrize(
+    ("row", "reused"),
+    [
+        ({}, True),
+        ({"images": [{"original_sha256": SOURCE_SHA256, "transfer_sha256": "6" * 64}]}, False),
+        ({"images": [*SHOWN, *SHOWN]}, False),
+        ({"images": []}, False),
+        ({"images": 1}, False),  # the older row form: a count and no hash
+        ({"response_sha256": "7" * 64}, False),
+    ],
+)
+def test_a_claude_count_is_reused_only_when_its_ledger_row_shows_the_same_picture(
+    project_tmp: Path, tmp_path: Path, row: dict[str, Any], reused: bool
+) -> None:
+    store = ledger_at(project_tmp)
+    source = source_image(tmp_path)
+    held = _reserve(store, attempt_id("job-1", source.sha256, "q1"), "job-1", "count", 2)
+    store.dispatch(held)
+    receipt = {"response_sha256": "e" * 64, "images": list(SHOWN)} | row
+    store.settle(held, "succeeded", receipt | {"escalation_trigger": CLAUDE_COUNT_TRIGGER})
+    controller = Controller([5], ledger=store)
+    (record,) = run_counter_sources(
+        claude_counter(controller),
+        targets=TARGETS[:1],
+        job_id="job-1",
+        source=source,
+        allow_cloud=True,
+        deadline_monotonic=FAR,
+        prior=(counter_record(identity=CLAUDE),),
+    )
+    assert (record.reused, record.count) == ((True, 2) if reused else (False, 5))
+    assert len(controller.calls) == (0 if reused else 1)
+
+
+@pytest.mark.parametrize("kind", ["broken-pixels", "truncated-jpeg", "conflicting-exif"])
+def test_a_claude_source_that_cannot_be_turned_is_refused_before_key_call_and_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    controller, store, factory = controller_for(tmp_path, message('{"count": 2}'))
+    opened: list[Any] = []
+    # The client opens by reading the key.
+    monkeypatch.setattr(ClaudeStageClient, "_open_client", lambda *args, **_: opened.append(args))
+    data, media_type = unturnable(kind)
+    width, height = displayed_size(6)
+    source = replace(
+        source_image(tmp_path),
+        data=data,
+        sha256=hashlib.sha256(data).hexdigest(),
+        media_type=media_type,
+        width=width,
+        height=height,
+    )
+    records = claude_counter(controller).count(  # type: ignore[arg-type]
+        TARGETS, job_id="job-1", source=source, allow_cloud=True, deadline_monotonic=FAR
+    )
+    assert [item.status for item in records] == ["counter_refused"] * 2
+    with closing(sqlite3.connect(store._path)) as db:
+        rows = db.execute("SELECT state FROM claude_call_reservations").fetchall()
+    assert opened == factory.client.calls == rows == []
+
+
+def test_a_released_claude_charge_leaves_no_picture_proof_to_reuse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = png(40, (4, 3))
+    picture = replace(source_image(tmp_path), data=data, sha256=hashlib.sha256(data).hexdigest())
+    clock = HandoffClock(10.0)
+    dispatch = ClaudeCallLedger.adispatch
+
+    async def committed(self: ClaudeCallLedger, *args: Any) -> None:
+        await dispatch(self, *args)
+        clock.now = 80.0
+
+    def count(root: Path) -> tuple[ClaudeSourceCounter, CountSourceRecord, Any]:
+        root.mkdir()
+        controller, store, _ = controller_for(root, message('{"count": 2}'))
+        counter = claude_counter(controller)  # type: ignore[arg-type]
+        counter._monotonic = clock
+        (record,) = counter.count(
+            TARGETS[:1], job_id="job-1", source=picture, allow_cloud=True, deadline_monotonic=70.0
+        )
+        with closing(sqlite3.connect(store._path)) as db:
+            (row,) = db.execute(
+                "SELECT state, receipt_json FROM claude_call_reservations"
+            ).fetchall()
+        return counter, record, row
+
+    counter, answered, _ = count(tmp_path / "answered")
+    monkeypatch.setattr(ClaudeCallLedger, "adispatch", committed)
+    late, record, (state, receipt) = count(tmp_path / "released")
+    assert (record.status, record.counter_picture) == ("counter_failed", None)
+    # The released row still names the picture, but it is not a succeeded row with a reply.
+    assert state == "cancelled" and picture.sha256 in receipt
+    assert counter.picture_held(answered) and not late.picture_held(answered)
 
 
 def test_a_re_ask_is_a_new_reservation_under_the_same_worst_case_job_cap(
@@ -832,7 +1000,7 @@ def test_a_counter_record_holds_exactly_its_statuses_shape(
 
 
 def test_a_sam_record_names_no_counter() -> None:
-    fields = counter_record().model_dump() | {"counter": None}
+    fields = counter_record(pictured=False).model_dump() | {"counter": None}
     with pytest.raises(ValidationError, match="names no counter"):
         CountSourceRecord.model_validate(fields)
     # A SAM record's dump has no counter keys at all (its stored bytes are unchanged).

@@ -750,7 +750,8 @@ def placement_replies_bound(receipt: AuditReceiptView, response_sha256s: tuple[s
 
     A v1 (local) receipt binds the last reply alone. A v2 (cloud) receipt binds every call: the
     whole sequence is one its protocol produces, every call was answered by the configured model,
-    and the placement-stage calls are exactly the stored placement replies, in order.
+    its replies prove the pictures they saw (a historical receipt does not), and the
+    placement-stage calls are exactly the stored placement replies, in order.
     """
 
     from image_correction.audit_receipt import STAGE_PLACEMENT, stage_sequence_valid
@@ -763,6 +764,7 @@ def placement_replies_bound(receipt: AuditReceiptView, response_sha256s: tuple[s
         return False
     return (
         stage_sequence_valid(receipt.protocol, receipt.stages)
+        and receipt.picture_evidence == "bound"
         and all(item == receipt.model_id for item in receipt.answering_models)
         and tuple(
             digest

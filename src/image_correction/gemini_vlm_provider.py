@@ -82,6 +82,7 @@ from image_correction.image_transfer import (
     IMAGE_TRANSFER_TOTAL_UNFITTABLE,
     ImageTransferError,
     fit_encoded_set,
+    transfer_hashes_sha256,
 )
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
@@ -500,6 +501,19 @@ class GeminiVlmProvider:
 
         return self._ledger.job_call_ids(job_id, stage=self._stage)
 
+    def pictures_held(
+        self, job_id: str, *, response_sha256: str, pictures: tuple[tuple[str, str], ...]
+    ) -> bool:
+        """Read-only: whether this stage's ledger holds the reply with exactly these pictures
+        (each original hash with the hash that was sent, in order)."""
+
+        return self._ledger.pictures_held(
+            job_id,
+            stage=self._stage,
+            response_sha256=response_sha256,
+            image_transfers_sha256=transfer_hashes_sha256(pictures),
+        )
+
     @asynccontextmanager
     async def session(self, seconds: float) -> AsyncIterator[None]:
         yield
@@ -669,6 +683,11 @@ class GeminiVlmProvider:
             "images": len(prepared.images),
             "input_tokens_upper_bound": prepared.usd_call.input_tokens_upper,
         }
+        if prepared.images:
+            receipt["image_transfers_sha256"] = transfer_hashes_sha256(
+                (str(item.transfer["original_sha256"]), str(item.transfer["transfer_sha256"]))
+                for item in prepared.images
+            )
         reserve_task: asyncio.Task[GeminiVlmReservation] | None = None
         try:
             if is_active is not None and not is_active():

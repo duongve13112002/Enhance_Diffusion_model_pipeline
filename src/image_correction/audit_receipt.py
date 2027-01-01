@@ -15,17 +15,23 @@ within the configured size bound, and the request, source, prompt and plan diges
 bundle. Anything else (unknown provider or version, a missing, extra or duplicate call, a
 mismatch) raises ``AuditReceiptError``; nothing downgrades. A user-reference comparison also
 requires actual per-call original/fitted image attribution in the receipt.
+
+The pictures of a cloud call (original and sent hashes, in order) are bound outside the receipt:
+the audit stores an ``audit_picture_record`` beside each reply and verification compares its bytes
+with what the receipt says, so no file name proves anything. A v2 receipt whose calls name no
+``picture_proof`` is ``historical``: it parses, but binding and verification refuse it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -83,8 +89,22 @@ _STAGE_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _CONTROL_CHARACTERS = "\r\n\x00"
 
 
+PictureEvidence = Literal["bound", "historical", "mismatched"]
+# Protocol-bound: the locator prefix of a reply kept in the job store, and how much of the picture
+# proof such a locator carries. The locator finds the stored reply; its content is the proof.
+STORED_REPLY_PREFIX: Final = "auto-reference-reply/"
+_PROOF_NAME_CHARS: Final = 32
+# Protocol-bound: the width reserved for a call's position when the longest reply name is checked
+# before the first call. No audit reaches a million calls, so no later name is longer.
+_LONGEST_CALL_INDEX: Final = 999_999
+
+
 class AuditReceiptError(ValueError):
     """The receipt does not bind this run, request, plan or configured audit identity."""
+
+
+class HistoricalAuditReceiptError(AuditReceiptError):
+    """An intact cloud receipt of the older form: a record of the past, never current evidence."""
 
 
 # Protocol-bound: a lowercase SHA-256 digest.
@@ -282,6 +302,89 @@ def audit_artifact_name(stage: str, index: int, sha256: str) -> str:
     return f"{stage}-{index:02d}-{sha256[:16]}.txt"
 
 
+def longest_audit_artifact_name() -> str:
+    """A reply name no cloud audit call can exceed, to check paths before the first call."""
+
+    stage = max(
+        STAGE_FULL_AUDIT,
+        STAGE_OBSERVATIONS,
+        STAGE_EDIT_PROPOSALS,
+        STAGE_PLACEMENT,
+        STAGE_COUNT_SELECTION,
+        "schema_repair",
+        key=len,
+    )
+    return audit_artifact_name(stage, _LONGEST_CALL_INDEX, "0" * 64)
+
+
+def audit_picture_record_name(picture_proof: str) -> str:
+    """The file name of a picture record. It is shorter than every cloud reply name.
+
+    The name only finds the record. ``verify_audit_receipt`` compares the record's bytes.
+    """
+
+    return f"pictures-{picture_proof[:16]}.json"
+
+
+def stored_reply_locator(index: int, sha256: str, picture_proof: str | None = None) -> str:
+    """The locator of a cloud placement reply that lives in the job store, not in a run."""
+
+    pictures = "" if picture_proof is None else f"-{picture_proof[:_PROOF_NAME_CHARS]}"
+    return f"{STORED_REPLY_PREFIX}{index:02d}-{sha256}{pictures}"
+
+
+def audit_picture_record(
+    *,
+    provider_id: str,
+    stage: str,
+    index: int,
+    call_id_sha256: str,
+    request_sha256: str,
+    response_sha256: str,
+    image_transfers: Sequence[AuditImageTransfer],
+) -> bytes:
+    """The canonical record of one cloud call and its pictures in order, originals and sent."""
+
+    record = {
+        "schema_version": "audit-picture-proof-v1",
+        "provider_id": provider_id,
+        "stage": stage,
+        "index": index,
+        "call_id_sha256": call_id_sha256,
+        "request_sha256": request_sha256,
+        "response_sha256": response_sha256,
+        "image_transfers": [item.model_dump(mode="json") for item in image_transfers],
+    }
+    return json.dumps(record, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def audit_picture_proof(
+    *,
+    provider_id: str,
+    stage: str,
+    index: int,
+    call_id_sha256: str,
+    request_sha256: str,
+    response_sha256: str,
+    image_transfers: Sequence[AuditImageTransfer],
+) -> str:
+    """The SHA-256 of the call's ``audit_picture_record``."""
+
+    return hashlib.sha256(
+        audit_picture_record(
+            provider_id=provider_id,
+            stage=stage,
+            index=index,
+            call_id_sha256=call_id_sha256,
+            request_sha256=request_sha256,
+            response_sha256=response_sha256,
+            image_transfers=image_transfers,
+        )
+    ).hexdigest()
+
+
 def stage_sequence_valid(
     protocol: str,
     stages: tuple[str, ...],
@@ -333,10 +436,13 @@ class AuditCallRecord(BaseModel):
     response_artifact_relative_path: StrictStr = Field(min_length=1, max_length=2_048)
     answering_model_id: StrictStr = Field(min_length=1, max_length=256)
     identity_verified: StrictBool
-    # Present for new user-reference audits; historical and source-only receipt bytes persist.
+    # Present for every new cloud audit; the bytes of historical receipts without it persist.
     image_transfers: tuple[AuditImageTransfer, ...] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The digest of the picture record stored beside the reply. An older receipt names none; a
+    # job-store reply carries the proof in its own record and names it in its locator.
+    picture_proof: Sha256Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("stage")
     @classmethod
@@ -453,6 +559,12 @@ class AuditExecutionReceiptV2(BaseModel):
             )
         ):
             raise ValueError("OpenAI audit must bind the pictures of every call")
+        if any(
+            item.label == "SOURCE" and item.original_sha256 != self.source_sha256
+            for call in self.calls
+            for item in call.image_transfers or ()
+        ):
+            raise ValueError("audit SOURCE picture is not the source of the receipt")
         if anchor is not None:
             first = self.calls[0]
             placement = tuple(
@@ -512,6 +624,63 @@ class AuditReceiptView:
     stages: tuple[str, ...] = ()
     answering_models: tuple[str, ...] = ()
     anchor_observation: AuditAnchorObservationCall | None = None
+    # Cloud receipts only: whether the receipt agrees with the picture proofs it names, and each
+    # call's recomputed proof (``None`` where the call holds no picture record). ``bound`` is the
+    # receipt's own claim: the stored records decide (``verify_audit_receipt`` for run files,
+    # ``verify_placement_pictures`` for the job store).
+    picture_evidence: PictureEvidence | None = None
+    picture_proofs: tuple[str | None, ...] = ()
+
+
+def _call_picture_record(receipt: AuditExecutionReceiptV2, index: int) -> bytes | None:
+    call = receipt.calls[index - 1]
+    if call.image_transfers is None:
+        return None
+    return audit_picture_record(
+        provider_id=receipt.provider_id,
+        stage=call.stage,
+        index=index,
+        call_id_sha256=call.call_id_sha256,
+        request_sha256=call.request_sha256,
+        response_sha256=call.response_sha256,
+        image_transfers=call.image_transfers,
+    )
+
+
+def _picture_evidence(
+    receipt: AuditExecutionReceiptV2, proofs: Sequence[str | None]
+) -> PictureEvidence:
+    """Compare what every call names with the two forms this project has written."""
+
+    def named(index: int, proof: str | None) -> bool:
+        call = receipt.calls[index - 1]
+        path = call.response_artifact_relative_path
+        if path.startswith(STORED_REPLY_PREFIX):
+            return call.picture_proof is None and path == stored_reply_locator(
+                index, call.response_sha256, proof
+            )
+        name = audit_artifact_name(call.stage, index, call.response_sha256)
+        return call.picture_proof == proof and PurePosixPath(path).name == name
+
+    numbered = tuple(enumerate(proofs, start=1))
+    if all(proof is not None and named(index, proof) for index, proof in numbered):
+        return "bound"
+    if all(named(index, None) for index, _ in numbered):
+        return "historical"
+    return "mismatched"
+
+
+def require_picture_evidence(view: AuditReceiptView) -> None:
+    """Refuse a cloud receipt that disagrees with the picture proofs it names.
+
+    A receipt of the older form stays readable, but it is a record of the past: it never grants
+    what a new receipt grants. A local receipt has no cloud pictures to prove.
+    """
+
+    if view.picture_evidence == "historical":
+        raise HistoricalAuditReceiptError("audit receipt is historical: its pictures are unproven")
+    if view.protocol is not None and view.picture_evidence != "bound":
+        raise AuditReceiptError("audit receipt pictures do not bind its replies")
 
 
 def audit_receipt_view(receipt: object) -> AuditReceiptView:
@@ -541,6 +710,12 @@ def audit_receipt_view(receipt: object) -> AuditReceiptView:
             anchor_observation=anchor,
         )
     if type(receipt) is AuditExecutionReceiptV2:
+        records = (
+            _call_picture_record(receipt, index) for index in range(1, len(receipt.calls) + 1)
+        )
+        proofs = tuple(
+            None if record is None else hashlib.sha256(record).hexdigest() for record in records
+        )
         return AuditReceiptView(
             provider_id=receipt.provider_id,
             evidence_source=receipt.evidence_source,
@@ -557,6 +732,8 @@ def audit_receipt_view(receipt: object) -> AuditReceiptView:
             stages=tuple(item.stage for item in receipt.calls),
             answering_models=tuple(item.answering_model_id for item in receipt.calls),
             anchor_observation=receipt.anchor_observation,
+            picture_evidence=_picture_evidence(receipt, proofs),
+            picture_proofs=proofs,
         )
     raise AuditReceiptError("audit receipt has an unknown type")
 
@@ -694,7 +871,7 @@ def bind_audit_receipt(
     original_prompt_sha256: str,
     plan_sha256: str | None,
 ) -> None:
-    """Refuse a receipt that belongs to another request, source, prompt or plan."""
+    """Refuse a receipt of another request, source, prompt or plan, or without picture proof."""
 
     if (
         view.request_id != request_id
@@ -703,6 +880,7 @@ def bind_audit_receipt(
         or (plan_sha256 is not None and view.plan_sha256 != plan_sha256)
     ):
         raise AuditReceiptError("audit receipt does not bind this request")
+    require_picture_evidence(view)
 
 
 def bind_user_reference_audit(
@@ -808,6 +986,30 @@ def refuse_undeclared_audit_pictures(receipt: object) -> None:
         raise AuditReceiptError("audit receipt shows a picture the job never declared")
 
 
+def _verify_picture_records(
+    paths: ProjectPaths, receipt: AuditExecutionReceiptV2, directory: Path
+) -> None:
+    """Require the stored picture record of every call to hold exactly what the receipt says.
+
+    The receipt dictates the name of the file that is read, never its content: the record of other
+    hashes or another call stays a mismatch under any name.
+    """
+
+    for index in range(1, len(receipt.calls) + 1):
+        expected = _call_picture_record(receipt, index)
+        if expected is None:
+            raise AuditReceiptError("audit call names no pictures")
+        stored = directory / audit_picture_record_name(hashlib.sha256(expected).hexdigest())
+        if (
+            stored.is_symlink()
+            or paths.resolve(stored, approved_directories={"runs"}, require_exists=True) != stored
+        ):
+            raise AuditReceiptError("audit picture record is outside the reviewed run")
+        with stored.open("rb") as stream:
+            if read_at_most(stream, len(expected) + 1) != expected:
+                raise AuditReceiptError("audit picture record does not prove the receipt")
+
+
 def verify_audit_receipt(
     paths: ProjectPaths,
     receipt: object,
@@ -817,10 +1019,12 @@ def verify_audit_receipt(
     replan_route: int = 0,
     region_attempt: int | None = None,
 ) -> AuditReceiptView:
-    """Verify the receipt against the configured audit identity and re-read every stored reply.
+    """Verify the receipt against the configured audit identity and re-read every stored reply
+    and, for a cloud audit, the picture record of every call.
 
     ``replan_route`` and ``region_attempt`` select the namespace directory under ``vlm`` that
     the caller's evidence lives in (decision 287a and B4b); with neither, the first audit's.
+    An intact cloud receipt of the older form is a ``HistoricalAuditReceiptError``.
     """
 
     if receipt is None:
@@ -881,6 +1085,10 @@ def verify_audit_receipt(
                 or hashlib.sha256(raw).hexdigest() != digest
             ):
                 raise AuditReceiptError("audit artifact hash or size changed")
+        # After the replies, so "historical" always means: intact, but of the older form.
+        require_picture_evidence(view)
+        if type(receipt) is AuditExecutionReceiptV2:
+            _verify_picture_records(paths, receipt, directory)
     except AuditReceiptError:
         raise
     except (OSError, ValueError) as error:

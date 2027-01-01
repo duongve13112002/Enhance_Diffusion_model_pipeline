@@ -251,6 +251,34 @@ _COUNTER_REPLIED: Final = frozenset(
 )
 
 
+class CounterPicture(BaseModel):
+    """The one picture a counter call saw: the source's own hash and the hash that was sent."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
+
+    original_sha256: Sha256Digest
+    transfer_sha256: Sha256Digest
+
+
+def counter_picture(
+    transfers: Iterable[Mapping[str, Any]], *, source_sha256: str
+) -> CounterPicture | None:
+    """The picture record of a source count call, else ``None`` (the answer is no evidence).
+
+    The transport must report exactly one picture, and it must be the source the count is about.
+    """
+
+    sent = tuple(transfers)
+    if len(sent) != 1 or sent[0].get("original_sha256") != source_sha256:
+        return None
+    try:
+        return CounterPicture(
+            original_sha256=sent[0]["original_sha256"], transfer_sha256=sent[0]["transfer_sha256"]
+        )
+    except (KeyError, ValidationError):
+        return None
+
+
 class CountSourceRecord(BaseModel):
     """One source count of one relative COUNT requirement (decisions 304, 317(3)).
 
@@ -284,6 +312,11 @@ class CountSourceRecord(BaseModel):
     counter_response_sha256: Sha256Digest | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # The picture a counter's answer was read from. A record stored before it existed still loads,
+    # but is neither reused nor a reference (``_same_counter``).
+    counter_picture: CounterPicture | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # A SAM count only (G2i): the English concept record whose phrase is the text SAM was asked,
     # bound to this entity text. A record without it never lifts a row; a refused concept is kept
     # beside the ``concept_refused`` status.
@@ -303,6 +336,13 @@ class CountSourceRecord(BaseModel):
             or (held.phrase is None) != (self.status == "concept_refused")
         ):
             raise ValueError("a source concept belongs to the SAM count of its own entity text")
+        picture = self.counter_picture
+        if picture is not None and (
+            self.counter is None
+            or self.status not in _COUNTER_REPLIED
+            or picture.original_sha256 != self.source_sha256
+        ):
+            raise ValueError("a counter picture belongs to a counter's answer about its source")
         if self.counter is not None:
             if (
                 self.status not in _COUNTER_STATUSES
@@ -400,7 +440,8 @@ def reusable(
     Every key part must be equal: the job, the source digest, the requirement id, the
     folded entity text and the counter: the full pinned SAM provenance (repository,
     revision, runtime, device, precision) for SAM (``counter`` is ``None``), else the vlm
-    or claude counter's kind and identity digest. A SAM record also holds its English concept
+    or claude counter's kind and identity digest, with the record of the picture the counter saw
+    (an older record without it is asked again). A SAM record also holds its English concept
     for the claim's ``languages`` and the configured translator (``concept_held``; no languages
     never reuses one). Only an answered count is reused; a failure is asked again.
     """
@@ -475,6 +516,7 @@ def _same_counter(
         record.counter == counter.kind
         and record.counter_identity_sha256 == counter.sha256
         and record.sam_provenance is None
+        and record.counter_picture is not None
     )
 
 

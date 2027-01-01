@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -1359,6 +1360,11 @@ def test_a_vlm_or_claude_reference_reads_only_its_own_counter_identity() -> None
         assert count_source_references(method, (good,), **kwargs, counter=identity) == {
             requirement_id: 2
         }
+        # A record stored before the counter's picture was recorded is no reference.
+        old = counter_record(
+            (requirement_id, entity), identity=identity, source_sha256=SOURCE, pictured=False
+        )
+        assert count_source_references(method, (old,), **kwargs, counter=identity) == {}
         for other in (
             None,
             SourceCounterIdentity(identity.kind, "3" * 64),
@@ -1674,7 +1680,9 @@ async def test_a_vlm_source_counter_stores_its_record_and_f1_reads_only_its_iden
     # Labelled: the harness profile binds method B with SAM; the method token is switched
     # to the vlm counter's so the operator dispatches to the composed counter.
     monkeypatch.setattr(operator_module, "relative_count_method", lambda _block: VLM_CROSS_CHECK)
-    client = Client({"cups": 3})
+    digest = hashlib.sha256(h.source).hexdigest()
+    shown = ({"original_sha256": digest, "transfer_sha256": digest},)
+    client = Client({"cups": 3}, shown=shown)
     sam = SamDouble(count=1)
     try:
         result = operator_module.register_automatic_plan(

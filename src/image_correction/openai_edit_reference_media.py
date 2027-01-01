@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final
 
-from image_correction.claude_capabilities import ClaudeSetupError, refuse_noncanonical_spatial_exif
 from image_correction.editor_contracts import EditorReferenceBinding, ImagePayload, ImageRole
 from image_correction.openai_vlm_media import (
     EDIT_LEAD_LABELS,
@@ -248,8 +247,7 @@ def preflight_edit_reference_media(
         image = ProviderImage(f"REFERENCE:{ref.reference_id}", ref.media_type, ref.data)
         try:
             header = inspect_vision_image(image, vision)
-            refuse_noncanonical_spatial_exif(ref.data)
-        except (ValueError, ClaudeSetupError):
+        except ValueError:
             raise EditReferenceMediaError(OPENAI_EDIT_REFERENCE_IMAGE) from None
         pictures.append(
             _ReferencePicture(

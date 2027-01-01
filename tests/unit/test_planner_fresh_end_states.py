@@ -21,6 +21,7 @@ from generation_leg_rig import LegRig
 
 from image_correction.claude_call_ledger import (
     ClaudeBudgetExhaustedError,
+    ClaudeDispatchExpiredError,
     ClaudeLedgerError,
     ClaudeNamedEditSlotReservedError,
 )
@@ -573,8 +574,13 @@ def test_every_local_claude_failure_of_a_fresh_call_is_a_local_failure_and_no_mi
     """The attempt names the error class; a new local error class must be listed as well."""
 
     # The provider labels the first two with a refusal stage and code; a spent budget is a rate
-    # limit in the attempt, whatever its class.
-    labelled = {ClaudePreDispatchError, ClaudeNamedEditSlotReservedError}
+    # limit in the attempt, whatever its class. A dispatch that expired before the send never
+    # reaches an attempt under its own name: the client always reports it as a passed deadline.
+    labelled = {
+        ClaudePreDispatchError,
+        ClaudeNamedEditSlotReservedError,
+        ClaudeDispatchExpiredError,
+    }
     named = (local_errors(ClaudeSetupError) | local_errors(ClaudeLedgerError)) - (
         labelled | local_errors(ClaudeBudgetExhaustedError)
     )

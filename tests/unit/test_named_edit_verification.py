@@ -34,7 +34,6 @@ from image_correction.claude_client import (
     ClaudeImage,
     ClaudeImageTransferError,
     ClaudePreDispatchError,
-    ClaudeSpatialEvidenceError,
     ClaudeStageClient,
 )
 from image_correction.claude_runtime import NamedEditStageClient
@@ -3719,10 +3718,10 @@ async def test_named_edit_image_transfer_max_edge_override_scales_to_configured_
 
 
 @pytest.mark.asyncio
-async def test_named_edit_refuses_non_canonical_exif_orientation_before_dispatch(
+async def test_named_edit_sends_a_rotated_source_upright_under_its_registered_bytes(
     tmp_path: Path,
 ) -> None:
-    source = _png_with_exif_orientation(64, 64, 6)
+    source = _png_with_exif_orientation(64, 48, 6)
     resolved, _, _ = _make_owned_edit(
         tmp_path,
         source=source,
@@ -3734,12 +3733,15 @@ async def test_named_edit_refuses_non_canonical_exif_orientation_before_dispatch
     adapter, fake, loader = _named_stage_double(varied, phase="audit")
     stage_request = request(
         role="audit",
-        images=(ClaudeImage("SOURCE", "source", "image/png", 64, 64, sha256(source), source),),
+        images=(ClaudeImage("SOURCE", "source", "image/png", 48, 64, sha256(source), source),),
     )
-    with bind_edit_source(admit(varied, source)), pytest.raises(ClaudeSpatialEvidenceError):
-        await adapter.complete(stage_request, dict, deadline=time.monotonic() + 30)
+    with bind_edit_source(admit(varied, source)):
+        completion = await adapter.complete(stage_request, dict, deadline=time.monotonic() + 30)
 
-    assert loader.calls == len(fake.calls) == 0
+    assert loader.calls == len(fake.calls) == 1
+    (entry,) = cast(list[dict[str, Any]], completion.receipt["images"])
+    assert (entry["width"], entry["height"]) == (48, 64)
+    assert entry["original_sha256"] == sha256(source) != entry["transfer_sha256"]
 
 
 @pytest.mark.asyncio

@@ -15,6 +15,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 from test_correction_jobs import create_job, store
 
+from image_correction.audit_receipt import (
+    AuditExecutionReceiptV2,
+    audit_receipt_view,
+    stored_reply_locator,
+)
 from image_correction.auto_reference_artifacts import (
     RevokedReferences,
     StoredReply,
@@ -24,6 +29,7 @@ from image_correction.auto_reference_artifacts import (
     store_replies,
     stored_replies,
     sweep_auto_reference_retention,
+    verify_placement_pictures,
     verify_stored_replies,
 )
 from image_correction.correction_jobs import (
@@ -160,6 +166,96 @@ def test_raw_reply_persistence_binds_stage_job_and_digest(project_tmp: Path) -> 
                 job_id,
                 {stage: [reply.sha256]},  # type: ignore[dict-item]
             )
+
+
+def placement_receipt(reply_sha256: str, pictures: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """A raw receipt of one cloud placement whose locator carries the proof of its pictures."""
+
+    call: dict[str, Any] = {
+        "stage": "placement",
+        "prompt_revision": "PLACEMENT_V1",
+        "call_id_sha256": "1" * 64,
+        "request_sha256": "2" * 64,
+        "response_sha256": reply_sha256,
+        "response_artifact_relative_path": stored_reply_locator(1, reply_sha256),
+        "answering_model_id": "claude-haiku-5-5",
+        "identity_verified": True,
+    }
+    if pictures is not None:
+        call["image_transfers"] = pictures
+    raw = {
+        "provider_id": "claude",
+        "evidence_source": "claude_live",
+        "request_id": "job-1",
+        "source_sha256": "a" * 64,
+        "original_prompt_sha256": "3" * 64,
+        "plan_sha256": "4" * 64,
+        "model_id": "claude-haiku-5-5",
+        "protocol": "observation_first_v1",
+        "calls": [call],
+    }
+    (proof,) = audit_receipt_view(AuditExecutionReceiptV2.model_validate(raw)).picture_proofs
+    call["response_artifact_relative_path"] = stored_reply_locator(1, reply_sha256, proof)
+    return raw
+
+
+def test_a_stored_placement_reply_proves_the_pictures_of_its_receipt(project_tmp: Path) -> None:
+    job_store = store(project_tmp)
+    for job_id in ("job-1", "job-2"):
+        create_job(job_store, job_id)
+    text = "{}"
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    # A rotated photo: the original and the upright copy that was sent have their own hashes.
+    picture = {
+        "label": "SOURCE",
+        "image_id": "source",
+        "original_sha256": "a" * 64,
+        "original_bytes": 10,
+        "original_width": 32,
+        "original_height": 64,
+        "transfer_sha256": "b" * 64,
+        "transfer_bytes": 11,
+        "transfer_width": 32,
+        "transfer_height": 64,
+    }
+
+    def view(pictures: list[dict[str, Any]] | None) -> Any:
+        raw = placement_receipt(digest, pictures)
+        return audit_receipt_view(AuditExecutionReceiptV2.model_validate(raw))
+
+    written = view([picture])
+    reply = StoredReply("placement", digest, text, picture_proof=written.picture_proofs[0])
+    assert decode_reply(reply.encode()) == reply
+    store_replies(job_store, "job-1", [reply])
+    store_replies(job_store, "job-2", [StoredReply("placement", digest, text)])  # the older form
+    verify_placement_pictures(job_store, "job-1", written)
+    with pytest.raises(StoredReplyError):
+        verify_placement_pictures(job_store, "job-2", written)
+    # Each forged receipt is consistent in itself (its locator carries its own proof).
+    for forged in (
+        [picture | {"transfer_sha256": "c" * 64}],
+        [picture, picture | {"label": "CONTEXT", "image_id": "context"}],
+        [],
+        None,
+    ):
+        for job_id in ("job-1", "job-2"):
+            with pytest.raises(StoredReplyError):
+                verify_placement_pictures(job_store, job_id, view(forged))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"stage": "reference_audit"},
+        {"picture_proof": "not-a-digest"},
+        {"request_sha256": "2" * 64},
+    ],
+)
+def test_only_a_placement_reply_names_a_picture_proof(bad: dict[str, Any]) -> None:
+    fields = {"stage": "placement", "content": "{}", "picture_proof": "5" * 64}
+    fields["sha256"] = hashlib.sha256(b"{}").hexdigest()
+    with pytest.raises(StoredReplyError):
+        StoredReply(**cast(Any, fields | bad))
 
 
 @given(

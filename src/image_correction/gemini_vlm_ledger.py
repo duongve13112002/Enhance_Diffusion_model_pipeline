@@ -94,6 +94,8 @@ _RECEIPT_KEYS: Final = frozenset(
         "schema_sha256",
         "prompt_sha256",
         "images",
+        # Digest of the call's ordered original and sent picture hashes (never picture content).
+        "image_transfers_sha256",
         "input_tokens_upper_bound",
         "prompt_tokens",
         "cached_tokens",
@@ -878,6 +880,38 @@ class GeminiVlmCallLedger:
                 (job_id, stage),
             ).fetchall()
         return tuple(str(row[0]) for row in rows)
+
+    def pictures_held(
+        self, job_id: str, *, stage: str, response_sha256: str, image_transfers_sha256: str
+    ) -> bool:
+        """Read-only: whether a succeeded row of ``stage`` under ``job_id`` holds this reply and
+        these pictures. A row settled before the picture digest existed never does."""
+
+        if (
+            not isinstance(job_id, str)
+            or not _IDENTIFIER.fullmatch(job_id)
+            or stage not in GEMINI_VLM_STAGES
+        ):
+            raise GeminiVlmLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection)
+            rows = connection.execute(
+                "SELECT receipt_json FROM gemini_vlm_reservations "
+                "WHERE job_id=? AND stage=? AND state='succeeded'",
+                (job_id, stage),
+            ).fetchall()
+        for (receipt_json,) in rows:
+            try:
+                record = loads_bounded(str(receipt_json), max_depth=MAX_STORED_JSON_DEPTH)
+            except ValueError:
+                continue
+            if (
+                isinstance(record, dict)
+                and record.get("response_sha256") == response_sha256
+                and record.get("image_transfers_sha256") == image_transfers_sha256
+            ):
+                return True
+        return False
 
     def dispatch(
         self, reservation: GeminiVlmReservation, is_active: Callable[[], bool] | None = None

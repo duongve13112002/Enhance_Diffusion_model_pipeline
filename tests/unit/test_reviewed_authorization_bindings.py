@@ -22,6 +22,7 @@ from test_support_assembly import (
 )
 
 from image_correction.audit_plan import AuditPlanValidationContext
+from image_correction.audit_receipt import audit_artifact_name
 from image_correction.config import load_runtime_settings
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_pipeline import SupportStatus
@@ -46,6 +47,7 @@ from image_correction.support_assembly import (
 from image_correction.visual_composition import ReviewedVisualContext
 from tests.registry_authority_fixtures import review_bundle
 from tests.support.store_transfer import judge_reader_resolved_test_only
+from tests.unit.audit_provider_rig import show_source
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -135,7 +137,9 @@ def test_optional_stored_qwen_receipt_binds_replay_identity(field):
         registry.resolve_authority(authorization)
 
 
-def _cloud_audit_probe(provider, *, provenance_provider=None, provenance_model=None):
+def _cloud_audit_probe(
+    provider, *, provenance_provider=None, provenance_model=None, tampered=lambda receipt: None
+):
     """A stored review whose audit is a v2 receipt of ``provider`` (test-only artifact paths).
 
     The replay identity in the authorization payload is set to ``provenance_*`` (default: the
@@ -167,6 +171,8 @@ def _cloud_audit_probe(provider, *, provenance_provider=None, provenance_model=N
             }
         ],
     }
+    show_source(raw["audit_receipt"])
+    tampered(raw["audit_receipt"])
     # The test changes only data; no provider or response path is opened.
     identity = {
         "planner_provider_id": provenance_provider or provider,
@@ -191,6 +197,30 @@ def _cloud_audit_probe(provider, *, provenance_provider=None, provenance_model=N
 def test_a_stored_cloud_audit_receipt_authorizes_only_its_own_replay_identity(provider):
     _store, registry, authorization = _cloud_audit_probe(provider)
     assert registry.resolve_authority(authorization)
+
+
+def _older_form(receipt):
+    (call,) = receipt["calls"]
+    del call["image_transfers"], call["picture_proof"]
+    call["response_artifact_relative_path"] = "test-only/" + audit_artifact_name(
+        call["stage"], 1, call["response_sha256"]
+    )
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+@pytest.mark.parametrize(
+    "tampered",
+    [
+        lambda receipt: receipt["calls"][0]["image_transfers"][0].update(transfer_sha256="0" * 64),
+        lambda receipt: receipt["calls"][0].pop("image_transfers"),
+        _older_form,
+    ],
+    ids=["replaced", "stripped", "older-form"],
+)
+def test_a_stored_receipt_without_proven_pictures_authorizes_nothing(provider, tampered):
+    _store, registry, authorization = _cloud_audit_probe(provider, tampered=tampered)
+    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+        registry.resolve_authority(authorization)
 
 
 @pytest.mark.parametrize("provider", ["claude", "gemini"])
