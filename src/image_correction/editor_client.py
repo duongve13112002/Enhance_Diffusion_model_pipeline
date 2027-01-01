@@ -31,6 +31,12 @@ from .editor_contracts import (
     MaskTransport,
     reference_input_manifest,
 )
+from .editor_source_media import (
+    EditSourceOrientation,
+    prepare_editor_source,
+    rebind_oriented_source,
+    record_source_orientation,
+)
 from .image_headers import validate_encoded_image_header
 from .outbound_tls import client_verify, require_https_for_bundle, resolve_ca_bundle
 from .qwen_client import validate_base_url
@@ -121,6 +127,7 @@ class EditorExternalClientConfig:
     reference_contract_version: str
     reference_hard_limit: int
     max_total_reference_pixels: int
+    edit_source_orientation: EditSourceOrientation
     # Safety-bound: plain HTTP is allowed only on loopback and only when the caller says so.
     allow_loopback_http: bool = False
     # Resolved, preflighted CA bundle of the route (``tls_ca_bundle_file``); None keeps
@@ -289,7 +296,20 @@ class EditorExternalClient:
             raise EditorClientError(
                 "unsupported", "External editor reference contract is unsupported."
             )
-        source = request.source.data
+        if not 0 < len(request.source.data) <= self.config.max_image_bytes:
+            raise EditorClientError("request_too_large", "External editor image exceeds its bound.")
+        try:
+            prepared_source, orientation = prepare_editor_source(
+                request,
+                self.config.edit_source_orientation,
+                max_image_pixels=self.config.max_image_pixels,
+            )
+            request = rebind_oriented_source(request, prepared_source)
+        except (OSError, ValueError) as error:
+            raise EditorClientError(
+                "invalid_image", "External editor source is invalid."
+            ) from error
+        source = prepared_source.data
         mask = b"" if request.native_mask is None else request.native_mask.image.data
         if request.native_mask is not None and (
             request.source.descriptor.size != request.native_mask.image.descriptor.size
@@ -391,7 +411,9 @@ class EditorExternalClient:
             )
         finally:
             observe_edit_dispatch(
-                request.references, source_sha256=request.source.descriptor.sha256
+                request.references,
+                source_sha256=orientation.original_sha256,
+                source_orientation=orientation,
             )
         if 300 <= response.status_code < 400:
             raise EditorClientError("redirect_rejected", "External editor redirect was rejected.")
@@ -454,7 +476,18 @@ class EditorExternalClient:
                 raise EditorClientError(
                     "invalid_response", "External editor candidate is invalid."
                 ) from error
-        return result
+        try:
+            if result.provenance is not None:
+                downstream = result.provenance.source_orientation
+                if result.provenance.source_sha256 not in (None, orientation.sent_sha256) or (
+                    downstream is not None and downstream.original_sha256 != orientation.sent_sha256
+                ):
+                    raise ValueError("response names a different source")
+            return record_source_orientation(result, orientation)
+        except ValueError as error:
+            raise EditorClientError(
+                "invalid_response", "External editor source binding is invalid."
+            ) from error
 
     def close(self) -> None:
         self._transport.close()
@@ -498,6 +531,7 @@ def editor_client_config_from_settings(
         reference_contract_version=("0.2" if settings.reference_evaluation_enabled else "0.1"),
         reference_hard_limit=settings.reference_hard_limit,
         max_total_reference_pixels=settings.max_total_reference_pixels,
+        edit_source_orientation=settings.edit_source_orientation,
         tls_ca_bundle=(
             None
             if settings.tls_ca_bundle_file is None

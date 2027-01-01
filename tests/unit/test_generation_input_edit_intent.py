@@ -351,6 +351,7 @@ async def test_impossible_edit_material_refuses_before_any_planner(
     derivative = failure == "reference_derivative"
     envelope = EditSourceEnvelope(
         route_id="route-1",
+        edit_source_orientation="preserve_bytes",
         geometry=source_geometry,
         max_aspect_error=0.02,
         reference_family="flux2" if derivative else None,

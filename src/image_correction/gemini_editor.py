@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import json
 import os
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
@@ -36,6 +37,7 @@ from image_correction.auto_reference_access import (
     release_to_transport_async,
     validate_transport_release,
 )
+from image_correction.config import GEMINI_INLINE_REQUEST_BYTE_LIMIT
 from image_correction.contracts import ImageSize, require_supported_cloud_logical_calls
 from image_correction.csv_glossary import (
     CompiledGlossary,
@@ -62,6 +64,16 @@ from image_correction.editor_contracts import (
     ReferenceSupport,
     reference_input_manifest,
 )
+from image_correction.editor_reference_transfer import (
+    ConsentedReference,
+    EditorReferenceTransferSettings,
+    fit_editor_references,
+)
+from image_correction.editor_source_media import (
+    EditSourceOrientation,
+    prepare_editor_source,
+    record_source_orientation,
+)
 from image_correction.gemini_call_ledger import (
     GEMINI_CALL_LIMIT_STORAGE_BOUND,
     GeminiBudgetExhaustedError,
@@ -85,6 +97,7 @@ from image_correction.generation_registry import (
     GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
 )
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_transfer import ImageTransferRecord
 from image_correction.reference_dispatch import (
     EDIT_REFERENCE_PLAN,
     EDIT_REFERENCE_PLAN_MISMATCH,
@@ -127,6 +140,8 @@ class GeminiEditorSettings(BaseModel):
     # Artifact-bound: a reviewed image model (``GEMINI_REVIEWED_MODELS``); the profile's
     # ``gemini.approved_models`` is enforced on the runtime settings before this is built.
     model_id: StrictStr
+    edit_source_orientation: EditSourceOrientation
+    reference_transfer: EditorReferenceTransferSettings
     reference_manifest_required: StrictBool
     secret_path: str = Field(min_length=1, max_length=512)
     thinking_level: Literal["minimal", "high"]
@@ -136,6 +151,7 @@ class GeminiEditorSettings(BaseModel):
     max_concurrency: StrictInt = Field(ge=2)
     max_reference_images: StrictInt = Field(ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES)
     max_input_image_bytes: StrictInt = Field(ge=1)
+    max_input_pixels: StrictInt = Field(ge=1)
     max_candidate_bytes: StrictInt = Field(ge=1)
     max_output_pixels: StrictInt = Field(ge=1)
     max_total_input_bytes: StrictInt = Field(ge=1)
@@ -159,6 +175,11 @@ class GeminiEditorSettings(BaseModel):
             what="Gemini editor model_id",
         )
         require_output_resolution(reviewed, self.output_resolution, "Gemini editor")
+        self.reference_transfer.check_destination(
+            image_bytes=self.max_input_image_bytes,
+            set_bytes=min(self.max_total_input_bytes, GEMINI_INLINE_REQUEST_BYTE_LIMIT // 4 * 3),
+            pixels=self.max_input_pixels,
+        )
         return self
 
 
@@ -249,7 +270,15 @@ class GeminiEditorPreflight:
             raise TypeError("request must be an EditRequest")
         if not isinstance(instruction, CompiledEditorInstruction):
             return "gemini_instruction_invalid"
-        admission = self._admission_rejection(request, instruction)
+        try:
+            source, _orientation = prepare_editor_source(
+                request,
+                self._settings.edit_source_orientation,
+                max_image_pixels=self._settings.max_input_pixels,
+            )
+        except (OSError, ValueError):
+            return "gemini_input_image_invalid"
+        admission = self._admission_rejection(request, instruction, source)
         return None if admission is None else admission[1]
 
     def _interaction_call(self, client: Any, timeout: float) -> Callable[[Any], Awaitable[Any]]:
@@ -278,6 +307,7 @@ class GeminiEditorPreflight:
         self,
         request: EditRequest,
         instruction: CompiledEditorInstruction,
+        source: ImagePayload,
     ) -> tuple[EditorResultStatus, str] | None:
         if _unsafe_reference_logging(request):
             return EditorResultStatus.FAILED, "gemini_reference_logging_unsafe"
@@ -289,11 +319,10 @@ class GeminiEditorPreflight:
                 else EditorResultStatus.UNSUPPORTED
             )
             return status, rejection
-        input_bytes = _total_input_bytes(request)
+        input_bytes = _fixed_input_bytes(request, source=source)
         if input_bytes > self._settings.max_total_input_bytes:
             return EditorResultStatus.FAILED, "gemini_input_budget_exceeded"
-        input_images: list[ImagePayload | AutomaticReferenceImage] = [request.source]
-        input_images.extend(reference.image for reference in request.references)
+        input_images: list[ImagePayload | AutomaticReferenceImage] = [source]
         if request.region_guide is not None:
             input_images.append(request.region_guide.image)
         if any(
@@ -301,6 +330,10 @@ class GeminiEditorPreflight:
             for image in input_images
         ):
             return EditorResultStatus.FAILED, "gemini_input_image_too_large"
+        if sum(_input_byte_count(item.image) for item in request.references) > (
+            self._settings.reference_transfer.max_original_bytes
+        ):
+            return EditorResultStatus.FAILED, "gemini_input_budget_exceeded"
         return None
 
     def _validate_request(
@@ -405,9 +438,6 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             raise TypeError("Gemini pre-dispatch validator must be callable")
         if pre_dispatch_prepare is not None and not callable(pre_dispatch_prepare):
             raise TypeError("Gemini pre-dispatch preparation must be callable")
-        admission = self._admission_rejection(request, instruction)
-        if admission is not None:
-            return _failed(request, *admission)
         # One admission covers the whole operation, every attempt included.
         with self._operations.operation():
             return await self._admitted_edit(
@@ -426,6 +456,18 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
             loop = asyncio.get_running_loop()
             if deadline is None:
                 deadline = loop.time() + bounded_wait(self._settings.timeout_seconds)
+            try:
+                source, orientation = await run_non_abandonable_thread(
+                    prepare_editor_source,
+                    request,
+                    self._settings.edit_source_orientation,
+                    max_image_pixels=self._settings.max_input_pixels,
+                )
+            except (OSError, ValueError):
+                return _failed(request, EditorResultStatus.FAILED, "gemini_input_image_invalid")
+            admission = self._admission_rejection(request, instruction, source)
+            if admission is not None:
+                return _failed(request, *admission)
             reservation: GeminiCallReservation | None = None
             claimed = False
             ledger_outcome = "failed"
@@ -434,6 +476,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                 loaded = self._secret_loader.load(self._settings.secret_path)
                 for attempt_index in range(self._settings.max_safe_transport_attempts):
                     transport_claimed = False
+                    reference_transfers: tuple[ImageTransferRecord, ...] = ()
                     if _unsafe_reference_logging(request):
                         return _failed(
                             request, EditorResultStatus.FAILED, "gemini_reference_logging_unsafe"
@@ -450,7 +493,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                     if loop.time() >= deadline:
                         return _failed(request, expiry_status, expiry_reason)
                     try:
-                        input_blocks = _input_blocks(request, instruction)
+                        input_blocks = _input_blocks(request, instruction, source=source)
                         if _unsafe_reference_logging(request):
                             return _failed(
                                 request,
@@ -465,13 +508,30 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                             expiry_reason: str = expiry_reason,
                         ) -> Any:
                             nonlocal reservation, transport_claimed, claimed, client, result
+                            nonlocal reference_transfers
                             assert deadline is not None
                             if loop.time() >= deadline:
                                 result = _failed(request, expiry_status, expiry_reason)
                                 return None
+                            planned = EDIT_REFERENCE_PLAN.get()
+                            validate_edit_reference_plan(request.references, planned, exact=True)
                             validate_edit_reference_plan(
-                                request.references, EDIT_REFERENCE_PLAN.get(), exact=True
+                                request.references, planned, original=True, exact=True
                             )
+                            try:
+                                blocks, reference_transfers = await run_non_abandonable_thread(
+                                    _fit_reference_blocks, blocks, request, source, self._settings
+                                )
+                            except (OSError, ValueError):
+                                result = _failed(
+                                    request,
+                                    EditorResultStatus.FAILED,
+                                    "gemini_reference_transfer_invalid",
+                                )
+                                return None
+                            if loop.time() >= deadline:
+                                result = _failed(request, expiry_status, expiry_reason)
+                                return None
                             # H has succeeded and B/L are released. Pre-H refusal
                             # spends neither a role slot nor a transport attempt.
                             reservation = await self._call_ledger.reserve(
@@ -548,6 +608,8 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                 observe_edit_dispatch(
                                     request.references,
                                     source_sha256=request.source.descriptor.sha256,
+                                    source_orientation=orientation,
+                                    reference_transfers=reference_transfers,
                                 )
 
                         response = await release_to_transport_async(
@@ -560,7 +622,17 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                 request, EditorResultStatus.FAILED, "gemini_call_already_attempted"
                             )
                         try:
-                            result = self._parse_response(request, response)
+                            result = record_source_orientation(
+                                self._parse_response(request, response), orientation
+                            )
+                            if result.provenance is not None:
+                                result = result.model_copy(
+                                    update={
+                                        "provenance": result.provenance.model_copy(
+                                            update={"reference_transfers": reference_transfers}
+                                        )
+                                    }
+                                )
                         except Exception:
                             result = _failed(
                                 request,
@@ -734,6 +806,8 @@ def _unsafe_reference_logging(request: EditRequest) -> bool:
 def _input_blocks(
     request: EditRequest,
     instruction: CompiledEditorInstruction,
+    *,
+    source: ImagePayload | None = None,
 ) -> list[dict[str, str | ReferenceWireValue]]:
     """Interleave each compiled caption with its image, then the compiled final text.
 
@@ -751,6 +825,8 @@ def _input_blocks(
     ):
         raise ValueError("compiled Gemini manifest differs from the request images")
     blocks: list[dict[str, str | ReferenceWireValue]] = []
+    if source is not None:
+        payloads[0] = source
     for entry, payload in zip(entries, payloads, strict=True):
         if entry.caption is not None:
             blocks.append({"type": "text", "text": entry.caption})
@@ -773,6 +849,80 @@ def _image_block(
     }
 
 
+def _inline_request_size(settings: GeminiEditorSettings, blocks: list[dict[str, Any]]) -> int:
+    # The pinned Interactions SDK emits compact, ASCII-escaped JSON. Base64 adds no escapes.
+    shell = [{**block, "data": ""} if block["type"] == "image" else block for block in blocks]
+    media_bytes = sum(len(block["data"]) for block in blocks if block["type"] == "image")
+    # google_genai._normalize_create_body wraps flat input blocks in a user_input step.
+    body = {
+        "model": settings.model_id,
+        "input": [{"type": "user_input", "content": shell}],
+        "response_format": {
+            "type": "image",
+            "image_size": f"{settings.output_resolution // 1024}K",
+            "mime_type": "image/jpeg",
+        },
+        "generation_config": {"thinking_level": settings.thinking_level},
+        "background": False,
+        "store": False,
+        "stream": False,
+    }
+    return len(json.dumps(body, separators=(",", ":"))) + media_bytes
+
+
+def _fit_reference_blocks(
+    blocks: list[dict[str, Any]],
+    request: EditRequest,
+    source: ImagePayload,
+    settings: GeminiEditorSettings,
+) -> tuple[list[dict[str, Any]], tuple[ImageTransferRecord, ...]]:
+    """Fit released reference blocks in their existing caption order."""
+    positions = [index for index, block in enumerate(blocks) if block["type"] == "image"]
+    reference_positions = positions[1 : 1 + len(request.references)]
+    wire = list(blocks)
+    for index in reference_positions:
+        # PNG derivatives and original JPEG/WebP may differ in MIME length.
+        wire[index] = {**blocks[index], "data": "", "mime_type": "image/jpeg"}
+    room = GEMINI_INLINE_REQUEST_BYTE_LIMIT - _inline_request_size(settings, wire)
+    if room < 0:
+        raise ValueError("Gemini fixed input exceeds the inline request bound")
+    if not request.references:
+        return blocks, ()
+    # Each image starts its own 3-byte to 4-character group, including independent padding.
+    raw_room = (room // 4 - (len(reference_positions) - 1)) * 3
+    if raw_room <= 0:
+        raise ValueError("Gemini inline request has no room for references")
+    originals: list[ConsentedReference] = []
+    for index, reference in zip(reference_positions, request.references, strict=True):
+        image = reference.image
+        expected = (
+            image.blob.sha256
+            if isinstance(image, AutomaticReferenceImage)
+            else image.descriptor.sha256
+        )
+        originals.append(
+            ConsentedReference(base64.b64decode(blocks[index]["data"], validate=True), expected)
+        )
+    fitted = fit_editor_references(
+        originals,
+        settings.reference_transfer,
+        destination_image_bytes=settings.max_input_image_bytes,
+        destination_set_bytes=min(
+            raw_room, settings.max_total_input_bytes - _fixed_input_bytes(request, source=source)
+        ),
+        destination_pixels=settings.max_input_pixels,
+    )
+    for index, item in zip(reference_positions, fitted, strict=True):
+        wire[index] = {
+            "type": "image",
+            "data": base64.b64encode(item.data).decode("ascii"),
+            "mime_type": item.media_type,
+        }
+    if _inline_request_size(settings, wire) > GEMINI_INLINE_REQUEST_BYTE_LIMIT:
+        raise ValueError("Gemini media exceeds the inline request bound")
+    return wire, tuple(item.record for item in fitted)
+
+
 def _input_byte_count(image: ImagePayload | AutomaticReferenceImage) -> int:
     # A carrier's size comes from its verified descriptor; explicit input is measured.
     return (
@@ -782,9 +932,8 @@ def _input_byte_count(image: ImagePayload | AutomaticReferenceImage) -> int:
     )
 
 
-def _total_input_bytes(request: EditRequest) -> int:
-    total = len(request.source.data)
-    total += sum(_input_byte_count(reference.image) for reference in request.references)
+def _fixed_input_bytes(request: EditRequest, *, source: ImagePayload) -> int:
+    total = len(source.data)
     if request.region_guide is not None:
         total += len(request.region_guide.image.data)
     return total
@@ -935,6 +1084,8 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
             "Gemini cloud editor", correction.cloud_budget.max_editor_logical_calls
         )
     return GeminiEditorSettings(
+        edit_source_orientation=configured.edit_source_orientation,
+        reference_transfer=configured.reference_transfer,
         model_id=configured.model,
         secret_path=secret_path,
         thinking_level=configured.thinking_level,
@@ -944,6 +1095,7 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
         max_reference_images=configured.max_reference_images,
         reference_manifest_required=configured.reference_manifest_required,
         max_input_image_bytes=configured.max_image_bytes,
+        max_input_pixels=configured.max_input_pixels,
         max_candidate_bytes=configured.max_output_bytes,
         max_output_pixels=configured.max_output_pixels,
         max_total_input_bytes=configured.max_total_image_bytes,

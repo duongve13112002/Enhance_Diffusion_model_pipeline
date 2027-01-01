@@ -55,6 +55,18 @@ def block(**changes: Any) -> dict[str, Any]:
         changes.setdefault("max_mask_bytes", limit)
     for name, value in changes.items():
         change(raw, name.replace("__", "."), value)
+    transfer = raw["reference_transfer"]
+    for field, ceiling in (
+        ("max_transfer_bytes", raw["max_input_image_bytes"]),
+        ("max_total_transfer_bytes", raw["max_request_bytes"] // 4 * 3),
+        ("max_pixels", raw["max_input_pixels"]),
+    ):
+        if f"reference_transfer__{field}" not in changes and type(ceiling) is int:
+            transfer[field] = min(transfer[field], ceiling)
+    if "reference_transfer__max_transfer_bytes" not in changes:
+        transfer["max_transfer_bytes"] = min(
+            transfer["max_transfer_bytes"], transfer["max_total_transfer_bytes"]
+        )
     return raw
 
 
@@ -192,7 +204,12 @@ def test_openai_image_setting_missing_is_refused(key: str) -> None:
     for part in parents:
         node = node[int(part)] if isinstance(node, list) else node[part]
     del node[last]
-    with pytest.raises(ValidationError, match="Field required"):
+    missing = (
+        "declare every setting explicitly"
+        if key.startswith("reference_transfer.")
+        else "Field required"
+    )
+    with pytest.raises(ValidationError, match=missing):
         OpenAIImageSettings.model_validate(raw)
 
 
@@ -222,6 +239,17 @@ INVALID: dict[str, list[Any]] = {
     "endpoint": ["https://api.openai.com", "https://api.openai.com/v1/", "http://localhost/v1"],
     "credential_ref": ["gemini_vlm", "claude", ".secrets/openai.api-key"],
     "image_transfer_policy": ["allowed", True],
+    "edit_source_orientation": ["auto", True],
+    "reference_transfer": [None, {}],
+    "reference_transfer.max_edge_px": [0, 3841],
+    "reference_transfer.min_edge_px": [0, 1025],
+    "reference_transfer.max_pixels": [0, 1048577],
+    "reference_transfer.max_transfer_bytes": [0, 4194305],
+    "reference_transfer.max_total_transfer_bytes": [0, 9437185],
+    "reference_transfer.max_original_bytes": [0, "4"],
+    "reference_transfer.max_decode_pixels": [0, 1024],
+    "reference_transfer.max_total_decode_pixels": [0, 1024],
+    "reference_transfer.max_aspect_error": [0.0, 1.0],
     "size": ["auto", "1024", "1000x1000", "1024X1024", "512x512", "1536x1024"],
     "edit_canvas": ["auto"],
     "max_output_pixels": [0, 1048575, 8294401],

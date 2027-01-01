@@ -156,6 +156,17 @@ editor:
   local: null
   openai_images:
     reference_manifest_required: false
+    edit_source_orientation: preserve_bytes
+    reference_transfer:
+      max_edge_px: 2048
+      min_edge_px: 1
+      max_pixels: 4194304
+      max_transfer_bytes: 16777216
+      max_total_transfer_bytes: 67108864
+      max_original_bytes: 67108864
+      max_decode_pixels: 16777216
+      max_total_decode_pixels: 67108864
+      max_aspect_error: 0.02
     reference_long_side: null
     protocol: openai_images_edit
     protocol_revision: openai-3.13.0

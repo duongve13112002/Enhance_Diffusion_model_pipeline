@@ -102,6 +102,8 @@ from .deterministic_composite import (
     MaskDilationOperation,
     dilation_inside_feather,
 )
+from .editor_reference_transfer import EditorReferenceTransferSettings
+from .editor_source_media import EditSourceOrientation
 from .embedding_families import (
     EMBEDDING_IMAGE_MEDIA_TYPES,
     IMAGE_EMBEDDING_FAMILIES,
@@ -2673,6 +2675,19 @@ class GeminiSettings(FrozenConfigModel):
 
 
 class GeminiEditorSettings(FrozenConfigModel):
+    edit_source_orientation: EditSourceOrientation
+    max_input_pixels: StrictInt = Field(ge=1)
+    reference_transfer: EditorReferenceTransferSettings
+
+    @model_validator(mode="after")
+    def validate_reference_transfer_destination(self) -> GeminiEditorSettings:
+        self.reference_transfer.check_destination(
+            image_bytes=self.max_image_bytes,
+            set_bytes=min(self.max_total_image_bytes, GEMINI_INLINE_REQUEST_BYTE_LIMIT // 4 * 3),
+            pixels=self.max_input_pixels,
+        )
+        return self
+
     enabled: StrictBool
     reference_manifest_required: StrictBool
     # Valid iff in ``gemini.approved_models`` AND reviewed as an image model (checked on the
@@ -2979,6 +2994,7 @@ EDIT_EVIDENCE_PROJECTION_CONTEXT: Final = "edit_evidence_projection"
 
 
 class LocalEditorSettings(FrozenConfigModel):
+    edit_source_orientation: EditSourceOrientation
     reference_manifest_required: StrictBool
 
     def edit_evidence_projection(self) -> dict[str, Any]:
@@ -4188,6 +4204,21 @@ def served_model_key(model: str) -> str:
 class OpenAIImagesEditorSettings(FrozenConfigModel):
     """Evidence-bound external OpenAI Images Edit service settings."""
 
+    edit_source_orientation: EditSourceOrientation
+    reference_transfer: EditorReferenceTransferSettings | None
+
+    @model_validator(mode="after")
+    def validate_reference_transfer_destination(self) -> OpenAIImagesEditorSettings:
+        if (self.reference_transfer is not None) != (self.data_boundary == "third_party"):
+            raise ValueError("reference_transfer must be configured exactly for a hosted editor")
+        if self.reference_transfer is not None:
+            self.reference_transfer.check_destination(
+                image_bytes=self.max_input_image_bytes,
+                set_bytes=self.max_total_input_bytes,
+                pixels=self.max_input_pixels,
+            )
+        return self
+
     reference_manifest_required: StrictBool
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]
@@ -5062,6 +5093,8 @@ class EditorSettings(FrozenConfigModel):
             global_projection = binds_flux_global_projection(images, local)
             global_policy = local.flux_global_edit if global_projection else None
             listener_key = None if local.service is None else local.service.inbound_api_key_file
+            if images.edit_source_orientation != local.edit_source_orientation:
+                raise ValueError("Images Edit orientation differs from its managed listener")
             if (
                 images.data_boundary != "self_hosted"
                 # A binding to the project's listener names that runtime; the token guard

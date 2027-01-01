@@ -288,6 +288,8 @@ editor:
   openai_images_routes:
     flux2-klein-images-edit:
       reference_manifest_required: false
+      edit_source_orientation: upright
+      reference_transfer: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -365,6 +367,7 @@ editor:
       capability_evidence_sha256: "32a2aaabf514ee343c84a19cf5af459d5404ee09e7ec7710514744ef04d5ffeb"
   gemini:
     reference_manifest_required: false
+    edit_source_orientation: preserve_bytes
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -376,12 +379,24 @@ editor:
     max_reference_images: 4
     max_image_bytes: 16777216
     max_total_image_bytes: 67108864
+    max_input_pixels: 16777216
+    reference_transfer:
+      max_edge_px: 2048
+      min_edge_px: 1
+      max_pixels: 4194304
+      max_transfer_bytes: 14680064
+      max_total_transfer_bytes: 14680064
+      max_original_bytes: 67108864
+      max_decode_pixels: 16777216
+      max_total_decode_pixels: 67108864
+      max_aspect_error: 0.02
     max_output_bytes: 16777216
     max_output_pixels: 4194304
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &sdxl_editor
     reference_manifest_required: false
+    edit_source_orientation: upright
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -509,6 +524,7 @@ editor:
       negative_prompt: null
       max_negative_prompt_characters: 1024
       reference_manifest_required: true
+      edit_source_orientation: upright
       backend: flux2_klein_native_mask
       flux_global_edit:
         guidance_scale: 1.0

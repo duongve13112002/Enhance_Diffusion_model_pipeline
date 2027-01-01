@@ -1385,6 +1385,7 @@ _INFO_REQUIRED_KEYS = frozenset(
 _INFO_OPTIONAL_KEYS = frozenset(
     {
         "server_pid",
+        "edit_source_orientation",
         "reference_max_concurrent_requests",
         # Present only when the listener declares the block / the FLUX global policy.
         "reference_generation",
@@ -2434,6 +2435,15 @@ def project_service_info(info: Mapping[str, Any], *, secrets: Sequence[str] = ()
     }
     if "server_pid" in info:
         projected["server_pid"] = _info_value(info["server_pid"], _INFO_INT, "server_pid")
+    if "edit_source_orientation" in info:
+        from image_correction.editor_source_media import EditSourceOrientation
+
+        # The listener exposes its policy. The existing report schema binds configuration.
+        _info_value(
+            info["edit_source_orientation"],
+            frozenset(get_args(EditSourceOrientation)),
+            "edit_source_orientation",
+        )
     if "reference_max_concurrent_requests" in info:
         projected["reference_max_concurrent_requests"] = _info_value(
             info["reference_max_concurrent_requests"],

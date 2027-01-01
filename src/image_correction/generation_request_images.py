@@ -20,7 +20,7 @@ import math
 import unicodedata
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from PIL import Image
@@ -31,6 +31,7 @@ from image_correction.config import (
     GenerationRequestImagesSettings,
 )
 from image_correction.correction_pipeline import SourceGeometryBounds
+from image_correction.editor_source_media import EditSourceOrientation, orient_edit_source
 from image_correction.generation_keyword_gate import generation_subject_is_safe
 from image_correction.generation_references import GenerationReferenceRecord
 from image_correction.image_headers import (
@@ -89,6 +90,7 @@ class EditSourceEnvelope:
     route_id: str
     geometry: SourceGeometryBounds
     max_aspect_error: float
+    edit_source_orientation: EditSourceOrientation
     reference_family: str | None = None
     reference_settings: GenerationReferenceSendSettings | None = None
     max_reference_images: int = 0
@@ -287,8 +289,8 @@ def prepare_edit_source(
 ) -> EditSource:
     """The bytes the correction stage edits (decision 346).
 
-    No long side chosen (``None`` or an absent block): the declared bytes are used untouched and
-    a source above ``max_pixels`` is refused (``edit_source_too_large``), never shrunk on its
+    No long side chosen (``None`` or an absent block): only the route's orientation policy
+    can change the bytes and a source above ``max_pixels`` is refused, never shrunk on its
     own. A long side chosen: the oriented source is resized so its longest side has exactly that
     many pixels (down or up, ratio kept, Lanczos) and re-encoded as a lossless PNG; the record
     keeps both digests and sizes. A source with transparency is refused when it would be
@@ -310,8 +312,18 @@ def prepare_edit_source(
         "original_byte_count": len(data),
         "long_side": long_side,
     }
+    oriented_sha = digest
     if envelope is not None:
         base["editor_route_id"] = envelope.route_id
+        try:
+            oriented = orient_edit_source(
+                data, envelope.edit_source_orientation, max_image_pixels=max_decode_pixels
+            )
+        except ValueError:
+            raise RequestImageError(INPUT_IMAGE_INVALID) from None
+        data = oriented.data
+        base["orientation"] = asdict(oriented.record)
+        oriented_sha = oriented.record.sent_sha256
     if long_side is None or max(width, height) == long_side:
         if width * height > max_pixels:
             raise RequestImageError(EDIT_SOURCE_TOO_LARGE)
@@ -320,12 +332,12 @@ def prepare_edit_source(
         document = {
             **base,
             "transform": "none",
-            "sent_sha256": digest,
+            "sent_sha256": oriented_sha,
             "sent_width": width,
             "sent_height": height,
             "sent_byte_count": len(data),
         }
-        return EditSource(data, digest, document)
+        return EditSource(data, oriented_sha, document)
     scale = long_side / max(width, height)
     target = (
         (max(1, round(width * scale)), max(1, round(height * scale)))

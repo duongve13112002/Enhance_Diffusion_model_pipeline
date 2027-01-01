@@ -73,6 +73,7 @@ def served_service_configs() -> tuple[EditorServiceConfig, EditorServiceConfig]:
     """The same editor service config without and with a warm-pool policy (decision 320)."""
 
     plain = EditorServiceConfig(
+        edit_source_orientation="preserve_bytes",
         max_image_bytes=1_000_000,
         max_image_pixels=4_000_000,
         max_request_body_bytes=3_000_000,

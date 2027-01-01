@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 from .image_generation import parse_size
@@ -72,7 +72,7 @@ class OpenAIImageProgress:
 
     def evidence(self) -> list[dict[str, Any]]:
         """Digests, identities and counts only: no prompt, picture or provider text."""
-        return [asdict(candidate.evidence) for candidate in self.completed]
+        return [candidate.evidence.as_record() for candidate in self.completed]
 
 
 class OpenAIImageGenerator:

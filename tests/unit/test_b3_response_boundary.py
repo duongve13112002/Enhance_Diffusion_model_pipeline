@@ -847,7 +847,11 @@ def test_credential_forms_cover_the_spellings_and_embedded_base64_alignments() -
 
 def test_real_service_info_projects_without_free_text_or_unknown_fields() -> None:
     key = secrets.token_urlsafe(32)
-    projected = project_service_info(_real_info(), secrets=(key,))
+    info = _real_info()
+    assert info["edit_source_orientation"] == "preserve_bytes"
+    projected = project_service_info(info, secrets=(key,))
+    with pytest.raises(ServiceInfoRefusedError, match="edit_source_orientation"):
+        project_service_info({**info, "edit_source_orientation": "invalid"}, secrets=(key,))
     assert projected["status"] == "configured" and projected["recent_batches"] == []
     assert set(projected["lifecycle"]) == {"healthy", "cleanup_verified", "workers"}
     assert "resource_envelope" not in json.dumps(projected)

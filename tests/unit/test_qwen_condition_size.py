@@ -402,9 +402,18 @@ async def test_atk_proto_01_images_edit_endpoint_refuses_match_condition() -> No
         service.close()
 
 
-def test_atk_proto_02_response_extension_plan_digest_mismatch_rejected(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rotated", [False, True])
+def test_atk_proto_02_response_extension_plan_digest_mismatch_rejected(
+    tmp_path: Path, rotated: bool
+) -> None:
+    from test_editor_client import rotated_request
+
+    from image_correction.editor_source_media import orient_edit_source
+
     core, _, _ = configured_backend(tmp_path, "match_output")
     req = request("match_output")
+    if rotated:
+        req = rotated_request(req)
     result = core.edit_batch((EditorWorkItem(req),))[0]
     wire = images_edit_response(result, req, max_output_bytes=1_000_000)
     parser = _OpenAIImagesValidationCore()
@@ -415,19 +424,19 @@ def test_atk_proto_02_response_extension_plan_digest_mismatch_rejected(tmp_path:
         output_format="png",
         prompt_contract=contract("match_output"),
     )
-    assert (
-        parser._parse_response(req, wire, output_size=req.source.descriptor.size).status
-        is EditorResultStatus.COMPLETED
-    )
+    orientation = orient_edit_source(req.source.data, "preserve_bytes", max_image_pixels=2048**2)
+    media = {
+        "output_size": req.source.descriptor.size,
+        "source_orientation": orientation.record,
+        "reference_transfers": (),
+    }
+    assert parser._parse_response(req, wire, **media).status is EditorResultStatus.COMPLETED
     from openai.types import ImagesResponse
 
     sdk_response = ImagesResponse.model_validate(wire)
-    assert (
-        parser._parse_response(req, sdk_response, output_size=req.source.descriptor.size).status
-        is EditorResultStatus.COMPLETED
-    )
+    assert parser._parse_response(req, sdk_response, **media).status is EditorResultStatus.COMPLETED
     wire["x_qwen_geometry_record"]["geometry"]["plan_digest"] = "0" * 64
-    rejected = parser._parse_response(req, wire, output_size=req.source.descriptor.size)
+    rejected = parser._parse_response(req, wire, **media)
     assert rejected.reason_codes == ("geometry_record_digest_mismatch",)
 
 
@@ -438,6 +447,7 @@ def test_atk_proto_03_external_routes_refuse_condition_size_policy(runtime: str)
     adapter = SimpleNamespace(
         _config=SimpleNamespace(
             capability_evidence=None,
+            reference_transfer=None,
             prompt_contract=contract("match_output"),
             runtime_revision=runtime,
             runtime_id="sglang-diffusion",
@@ -1034,7 +1044,15 @@ def test_a_result_crosses_editor_client_json_body(tmp_path: Path) -> None:
         reference_contract_version=req.schema_version,
     )
     with EditorExternalClient(cfg, transport=Transport()) as client:
-        assert client.edit(req) == result
+        received = client.edit(req)
+
+    assert received.provenance is not None
+    receipt = received.provenance.source_orientation
+    assert receipt is not None
+    assert receipt.original_sha256 == receipt.sent_sha256 == req.source.descriptor.sha256
+    assert receipt.transform == "none" and receipt.sent_size == (1536, 1024)
+    upstream = received.provenance.model_copy(update={"source_orientation": None})
+    assert received.model_copy(update={"provenance": upstream}) == result
 
 
 @pytest.mark.parametrize("policy", ["runtime_default", "match_output", "match_condition"])
@@ -1127,11 +1145,16 @@ def test_default_provenance_bytes_omit_optional_geometry_and_source_hash(tmp_pat
     provenance = result.provenance
     assert provenance is not None
     # Nested models (execution_precision) need their JSON form to be dumped by json.dumps.
-    expected = {
-        name: provenance.model_dump(mode="json")[name]
-        for name in type(provenance).model_fields
-        if name not in {"qwen_geometry", "source_sha256", "denoise_schedule"}
+    payload = provenance.model_dump(mode="json")
+    absent = {
+        "qwen_geometry",
+        "source_sha256",
+        "denoise_schedule",
+        "source_orientation",
+        "reference_transfers",
     }
+    assert payload.keys().isdisjoint(absent)
+    expected = {name: payload[name] for name in type(provenance).model_fields if name not in absent}
     assert (
         provenance.model_dump_json().encode()
         == json.dumps(expected, separators=(",", ":")).encode()
@@ -1142,6 +1165,10 @@ def test_default_provenance_bytes_omit_optional_geometry_and_source_hash(tmp_pat
 def test_http_geometry_extension_refuses_each_foreign_hash_independently(
     tmp_path: Path, field: str
 ) -> None:
+    from image_correction.editor_source_media import orient_edit_source
+    from image_correction.image_transfer import ImageTransferRecord
+    from image_correction.qwen_condition_size import QwenGeometryTransport
+
     core, _, _ = configured_backend(tmp_path, "match_output")
     core.config = replace(
         core.config,
@@ -1149,7 +1176,9 @@ def test_http_geometry_extension_refuses_each_foreign_hash_independently(
         reference_hard_limit=1,
         reference_soft_limit=1,
     )
-    req = request("match_output", references=(png_bytes(512, 768, (4, 5, 6)),))
+    sent = png_bytes(512, 768, (4, 5, 6))
+    original = png_bytes(1024, 1536, (4, 5, 6))
+    req = request("match_output", references=(sent,))
     result = core.edit_batch((EditorWorkItem(req),))[0]
     wire = images_edit_response(result, req, max_output_bytes=1_000_000)
     parser = _OpenAIImagesValidationCore()
@@ -1160,15 +1189,23 @@ def test_http_geometry_extension_refuses_each_foreign_hash_independently(
         output_format="png",
         prompt_contract=contract("match_output"),
     )
-    assert parser._parse_response(req, wire, output_size=req.source.descriptor.size).status is (
-        EditorResultStatus.COMPLETED
+    original_req = request("match_output", references=(original,))
+    orientation = orient_edit_source(req.source.data, "preserve_bytes", max_image_pixels=2048**2)
+    media = {
+        "output_size": req.source.descriptor.size,
+        "source_orientation": orientation.record,
+        "reference_transfers": (ImageTransferRecord.of(original, (1024, 1536), sent, (512, 768)),),
+    }
+    assert (
+        parser._parse_response(original_req, wire, **media).status is EditorResultStatus.COMPLETED
     )
-    wire["x_qwen_geometry_record"][field] = ["0" * 64] if field == "reference_sha256s" else "0" * 64
-    from image_correction.qwen_condition_size import QwenGeometryTransport
+    wire["x_qwen_geometry_record"][field] = (
+        [hashlib.sha256(original).hexdigest()] if field == "reference_sha256s" else "0" * 64
+    )
 
     # The extension remains internally valid; only the request/response binding differs.
     QwenGeometryTransport.model_validate_json(json.dumps(wire["x_qwen_geometry_record"]))
-    rejected = parser._parse_response(req, wire, output_size=req.source.descriptor.size)
+    rejected = parser._parse_response(original_req, wire, **media)
     assert rejected.reason_codes == ("geometry_record_digest_mismatch",)
 
 

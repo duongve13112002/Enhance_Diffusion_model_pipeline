@@ -67,6 +67,12 @@ from .editor_safetensors import (
     SafetensorsPackageProof,
     preflight_safetensors_package,
 )
+from .editor_source_media import (
+    EditSourceOrientation,
+    prepare_editor_source,
+    rebind_oriented_source,
+    record_source_orientation,
+)
 from .flux2_artifacts import verify_flux2_artifact_bundle
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
@@ -330,6 +336,7 @@ class _WarmSlot:
 
 @dataclass(frozen=True, slots=True)
 class EditorServiceConfig:
+    edit_source_orientation: EditSourceOrientation
     max_image_bytes: int
     max_image_pixels: int
     max_request_body_bytes: int
@@ -534,6 +541,7 @@ class EditorManagedService:
             self._admission.release()
             raise ServiceBusyError("editor reference capacity is exhausted")
         deferred_release = False
+        admitted = time.monotonic()
 
         def release_admission() -> None:
             self._admission.release()
@@ -541,6 +549,22 @@ class EditorManagedService:
                 self._reference_admission.release()
 
         try:
+            try:
+                source, orientation = prepare_editor_source(
+                    request,
+                    self.config.edit_source_orientation,
+                    max_image_pixels=self.config.max_image_pixels,
+                    # The native decoder explicitly applies EXIF before using support.
+                    encoded_source_required=False,
+                )
+                prepared_request = rebind_oriented_source(request, source)
+            except (OSError, ValueError):
+                raise LocalEditorError(
+                    "invalid_image", "Editor source or support is invalid."
+                ) from None
+            if prepared_request is not request:
+                request = prepared_request
+                self._validate_request(request)
             timeout = self.config.end_to_end_deadline_seconds
             if timeout_seconds is not None:
                 if (
@@ -556,16 +580,19 @@ class EditorManagedService:
                 and request.capabilities == self.global_capabilities
             ):
                 key = (key, object())
-            admitted = time.monotonic()
-            return cast(
+            remaining = admitted + timeout - time.monotonic()
+            if remaining <= 0:
+                raise ServiceDeadlineError("editor deadline expired during admission")
+            result = cast(
                 EditorResult,
                 self._scheduler.submit(
                     EditorWorkItem(request, admitted + timeout, admitted_monotonic=admitted),
                     key=key,
-                    timeout_seconds=timeout,
+                    timeout_seconds=remaining,
                     on_late_completion=release_admission,
                 ),
             )
+            return record_source_orientation(result, orientation)
         except ServiceDeadlineError as error:
             deferred_release = error.work_continues
             raise
@@ -1393,7 +1420,11 @@ class EditorManagedService:
 def editor_capacity_wire(config: EditorServiceConfig) -> dict[str, Any]:
     """Service-info capacity shape; the warm policy is served under lifecycle residency."""
 
-    return {key: value for key, value in asdict(config).items() if key != "warm"}
+    return {
+        key: value
+        for key, value in asdict(config).items()
+        if key not in {"warm", "edit_source_orientation"}
+    }
 
 
 def _warm_policy_from_settings(resolved: Any, settings: Any) -> EditorWarmPolicy | None:
@@ -1458,6 +1489,7 @@ def editor_service_config_from_settings(
         settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
     )
     config = EditorServiceConfig(
+        edit_source_orientation=settings.edit_source_orientation,
         max_image_bytes=settings.max_image_bytes,
         max_image_pixels=settings.max_image_pixels,
         max_request_body_bytes=settings.max_request_body_bytes,
@@ -2259,6 +2291,7 @@ def create_editor_app(
             "model_resident": service.model_resident,
             "capabilities": service.capabilities.model_dump(mode="json"),
             "capacity": editor_capacity_wire(service.config),
+            "edit_source_orientation": service.config.edit_source_orientation,
             "active_endpoint_requests": endpoint_admission.active,
             "concurrency": asdict(service.snapshot()),
             "gpu_lease": service.gpu_lease_snapshot(),

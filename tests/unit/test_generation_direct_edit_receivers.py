@@ -62,6 +62,7 @@ pytestmark = pytest.mark.usefixtures("no_network")
 def envelope(settings: Any, *, references: int = 2) -> EditSourceEnvelope:
     return EditSourceEnvelope(
         route_id="primary",
+        edit_source_orientation="preserve_bytes",
         geometry=SourceGeometryBounds(min_side=4, max_side=64, max_pixels=4096, size_multiple=4),
         max_aspect_error=0.02,
         reference_family="flux2",
@@ -136,6 +137,12 @@ def test_production_edit_envelope_uses_validated_host_and_editor_configuration()
         (root / "configs/overlays/flux-ref-laptop.yaml").read_text(encoding="utf-8")
     )
     merge_overlay(raw, fragment)
+    for name in ("local_services", "openai_images_routes"):
+        for route_settings in raw["editor"].get(name, {}).values():
+            route_settings["edit_source_orientation"] = "upright"
+    for name in ("local", "openai_images"):
+        if raw["editor"].get(name) is not None:
+            raw["editor"][name]["edit_source_orientation"] = "upright"
     pipeline = raw["generation_pipeline"]
     # This generation-only decode setting is lower than the actual qualified editor's raw limit.
     pipeline["reference_send"]["max_decode_pixels"] = pipeline["reference_send"]["max_pixels"]
@@ -148,6 +155,7 @@ def test_production_edit_envelope_uses_validated_host_and_editor_configuration()
     assert actual is not None and actual.reference_settings is not None
     route = configured.editor.openai_images_for_route(actual.route_id)
     assert route is not None and route.max_raw_reference_pixels is not None
+    assert actual.edit_source_orientation == route.edit_source_orientation == "upright"
     assert actual.host_max_image_pixels == host["max_image_pixels"]
     assert actual.host_max_image_bytes == host["max_image_bytes"]
     assert actual.editor_max_input_image_bytes == route.max_input_image_bytes

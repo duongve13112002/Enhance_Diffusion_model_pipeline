@@ -46,7 +46,10 @@ from openai._response import (
 from openai.types import ImagesResponse
 from PIL import Image, ImageDraw, ImageMode
 
-from .image_headers import read_encoded_image_header, read_image_orientation
+from .editor_reference_transfer import ConsentedReference, fit_editor_references
+from .editor_source_media import SourceOrientationRecord, orient_edit_source, validate_edit_support
+from .image_headers import read_encoded_image_header, read_image_orientation, read_webp_canvas_size
+from .image_transfer import ImageTransferRecord
 from .openai_image_ledger import (
     DispatchDeadlineError,
     DuplicateAttemptError,
@@ -217,6 +220,9 @@ class ImageRequest:
     # caller that is cancelled later still knows both.
     on_debit: Callable[[int], None] | None = None
     on_dispatch: Callable[[], None] | None = None
+    on_edit_media_dispatch: (
+        Callable[[SourceOrientationRecord | None, tuple[ImageTransferRecord, ...]], None] | None
+    ) = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,6 +268,16 @@ class ImageEvidence:
     wire_prompt_sha256: str | None = None
     # The project mask behind the sent soft mask. The provider may still change pixels outside it.
     support_mask_sha256: str | None = None
+    source_orientation: SourceOrientationRecord | None = None
+    reference_transfers: tuple[ImageTransferRecord, ...] = ()
+
+    def as_record(self) -> dict[str, Any]:
+        payload = asdict(self)
+        if self.source_orientation is None:
+            payload.pop("source_orientation")
+        if not self.reference_transfers:
+            payload.pop("reference_transfers")
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +293,17 @@ class _Prepared:
     images: tuple[SentImage, ...]
     width: int
     height: int
+    source_orientation: SourceOrientationRecord | None
+    reference_transfers: tuple[ImageTransferRecord, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _EditMedia:
+    urls: list[str] = field(repr=False)
+    images: tuple[SentImage, ...]
+    orientation: SourceOrientationRecord | None = None
+    references: tuple[ImageTransferRecord, ...] = ()
+    mask_url: str | None = field(default=None, repr=False)
 
 
 @dataclass(slots=True)
@@ -486,18 +513,7 @@ def _decoded_bytes(data: bytes) -> int:
     """Host memory that decoding ``data`` takes, read from its header without decoding it."""
     if _is_webp(data):
         # Opening a WebP already allocates its canvases, so the container is read here instead.
-        kind, body = data[12:16], data[20:30]
-        if kind == b"VP8X":
-            width = 1 + int.from_bytes(body[4:7], "little")
-            height = 1 + int.from_bytes(body[7:10], "little")
-        elif kind == b"VP8L":
-            packed = int.from_bytes(body[1:5], "little")
-            width, height = 1 + packed % 2**14, 1 + (packed >> 14) % 2**14
-        elif kind == b"VP8 ":
-            width = int.from_bytes(body[6:8], "little") % 2**14
-            height = int.from_bytes(body[8:10], "little") % 2**14
-        else:
-            raise ValueError("not a WebP picture")
+        width, height = read_webp_canvas_size(data)
         return width * height * _WEBP_PIXEL_BYTES + len(data)
     with Image.open(io.BytesIO(data), formats=("PNG", "JPEG")) as opened:
         bands = len(opened.getbands())
@@ -800,17 +816,18 @@ class OpenAIImageBackend:
         return url, SentImage("mask", _digest(wire), "image/png", source.width, source.height)
 
     def _data_urls(
-        self, request: ImageRequest, grant: ImageGrant
-    ) -> tuple[list[str], tuple[SentImage, ...]]:
+        self, request: ImageRequest, grant: ImageGrant, body: Mapping[str, Any]
+    ) -> _EditMedia:
         """Check every image against its own consent and decode it before any is encoded."""
         settings = self.settings
         supplied = (() if request.source is None else (request.source,)) + request.references
         if supplied and not self._opted_in(request):
             raise _StopError(ImageCode.FORBIDDEN)
-        if any(
-            type(data) is not bytes or not 0 < len(data) <= settings.max_input_image_bytes
-            for data in supplied
-        ):
+        if any(type(data) is not bytes or not data for data in supplied):
+            raise _StopError(ImageCode.INPUT_INVALID)
+        if (
+            request.source is not None and len(request.source) > settings.max_input_image_bytes
+        ) or sum(map(len, request.references)) > settings.reference_transfer.max_original_bytes:
             raise _StopError(ImageCode.INPUT_INVALID)
         mask = request.mask
         if mask is not None and (
@@ -831,52 +848,116 @@ class OpenAIImageBackend:
             raise _StopError(ImageCode.INPUT_INVALID) from None
         if not settings.admits_inputs(decoded):
             raise _StopError(ImageCode.MEMORY_BUDGET_EXCEEDED)
+        if request.source is None:
+            return _EditMedia([], ())
+        try:
+            source = orient_edit_source(
+                request.source,
+                settings.edit_source_orientation,
+                max_image_pixels=settings.max_input_pixels,
+            )
+            orientation = source.record
+            # Both edit canvas rules require the uploaded and displayed dimensions to agree.
+            if orientation.sent_size != orientation.displayed_size:
+                raise _StopError(ImageCode.INPUT_INVALID)
+            width, height = orientation.displayed_size
+            source_image = SentImage(
+                "source", orientation.sent_sha256, source.media_type, *orientation.sent_size
+            )
+            mask_url, sent_mask = None, None
+            if mask is not None:
+                validate_edit_support(mask, orientation, max_image_pixels=settings.max_input_pixels)
+                mask_url, sent_mask = self._wire_mask(mask, source_image)
+            empty_slots = {
+                **body,
+                "size": f"{width}x{height}",
+                "images": [{"image_url": ""} for _ in supplied],
+                "store": False,
+            }
+            if mask_url is not None:
+                empty_slots["mask"] = {"image_url": ""}
+            # The pinned httpx2 JSON encoder uses compact UTF-8 and leaves Unicode unescaped.
+            fixed_wire_bytes = len(
+                json.dumps(empty_slots, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            )
+            fixed_wire_bytes += data_url_characters(source.media_type, len(source.data))
+            fixed_wire_bytes += 0 if mask_url is None else len(mask_url)
+            # Bound MIME prefix and incomplete base64 group independently for every reference.
+            reference_overhead = len(request.references) * max(
+                data_url_characters(kind, 1) for kind in settings.input_formats
+            )
+            wire_room = settings.max_request_bytes - fixed_wire_bytes - reference_overhead
+            fitted = fit_editor_references(
+                tuple(
+                    ConsentedReference(data, digest)
+                    for data, digest in zip(request.references, digests[1:], strict=True)
+                ),
+                settings.reference_transfer,
+                destination_image_bytes=settings.max_input_image_bytes,
+                destination_set_bytes=wire_room // 4 * 3,
+                destination_pixels=settings.max_input_pixels,
+                destination_edge=settings.model.limits.max_edge,
+            )
+            supplied = (source.data, *(item.data for item in fitted))
+            if not settings.admits_inputs(
+                sum(_decoded_bytes(data) for data in supplied)
+                + (0 if mask is None else _MASK_COPIES * _decoded_bytes(mask))
+            ):
+                raise _StopError(ImageCode.MEMORY_BUDGET_EXCEEDED)
+        except (Image.DecompressionBombWarning, Image.DecompressionBombError, OSError, ValueError):
+            raise _StopError(ImageCode.INPUT_INVALID) from None
         sent: list[SentImage] = []
-        for asset, digest, data in zip(grant.assets, digests, supplied, strict=True):
+        for asset, data in zip(grant.assets, supplied, strict=True):
             try:
                 header = read_encoded_image_header(data, max_image_pixels=settings.max_input_pixels)
-                # The provider's handling of a rotation tag is undocumented, so none is sent.
-                if header.media_type not in settings.input_formats or not _decodes_upright(data):
+                upright = _decodes_upright(data)
+                if (
+                    len(data) > settings.max_input_image_bytes
+                    or header.media_type not in settings.input_formats
+                    or (not upright and asset.role != "source")
+                ):
                     raise ValueError("not an image this profile admits")
             except Exception:
                 raise _StopError(ImageCode.INPUT_INVALID) from None
             sent.append(
-                SentImage(asset.role, digest, header.media_type, header.width, header.height)
+                SentImage(asset.role, _digest(data), header.media_type, header.width, header.height)
             )
+        sent[0] = source_image
         lengths = [
             data_url_characters(image.media_type, len(data))
             for image, data in zip(sent, supplied, strict=True)
         ]
-        if sum(lengths) > settings.max_request_bytes:
+        if fixed_wire_bytes + sum(lengths[1:]) > settings.max_request_bytes:
             raise _StopError(ImageCode.INPUT_INVALID)
         urls = [
             f"data:{image.media_type};base64,{base64.b64encode(data).decode('ascii')}"
             for image, data in zip(sent, supplied, strict=True)
         ]
-        return urls, tuple(sent)
+        if sent_mask is not None:
+            sent.append(sent_mask)
+        return _EditMedia(
+            urls, tuple(sent), orientation, tuple(item.record for item in fitted), mask_url
+        )
 
     def _prepare(self, request: ImageRequest) -> _Prepared:
-        """Build the exact wire body. Nothing here is rounded, resized or dropped."""
+        """Build the exact wire body after checking the registered original inputs."""
         settings = self.settings
         if (
             request.operation not in get_args(Operation)
             or (request.mask is not None) != (request.operation == "mask_edit")
             or (request.size is not None and request.operation != "generation")
+            or (request.operation == "generation" and request.references)
         ):
             raise _StopError(ImageCode.UNSUPPORTED)
         grant = self._grant(request)
-        urls, images = self._data_urls(request, grant)
+        if (request.source is None) != (request.operation == "generation"):
+            raise _StopError(ImageCode.FORBIDDEN)
         width, height = settings.dimensions if request.size is None else request.size
         if request.size is not None:
             try:
                 settings.check_output(width, height)
             except ValueError:
                 raise _StopError(ImageCode.SIZE_UNSUPPORTED) from None
-        if images:
-            # Under either canvas rule an admitted source is edited at its own size.
-            width, height = images[0].width, images[0].height
-            if not settings.admits_source(width, height):
-                raise _StopError(ImageCode.SIZE_UNSUPPORTED)
         body: dict[str, Any] = {
             "model": settings.model_id,
             "prompt": request.prompt,
@@ -892,17 +973,20 @@ class OpenAIImageBackend:
             body["output_compression"] = settings.output_compression
         if settings.complexity is not None:
             body["complexity"] = settings.complexity
+        media = self._data_urls(request, grant, body)
+        urls, images = media.urls, media.images
         if images:
+            # Under either canvas rule an admitted source is edited at its own size.
+            width, height = images[0].width, images[0].height
+            if not settings.admits_source(width, height):
+                raise _StopError(ImageCode.SIZE_UNSUPPORTED)
+            body["size"] = f"{width}x{height}"
             body["images"] = [{"image_url": url} for url in urls]
             # Safety-bound: the provider must not keep the edit for a later continuation.
             body["store"] = False
-        if request.mask is not None:
-            url, sent_mask = self._wire_mask(request.mask, images[0])
-            if sum(map(len, (*urls, url))) > settings.max_request_bytes:
-                raise _StopError(ImageCode.INPUT_INVALID)
-            body["mask"] = {"image_url": url}
-            images = (*images, sent_mask)
-        return _Prepared(grant, body, images, width, height)
+        if media.mask_url is not None:
+            body["mask"] = {"image_url": media.mask_url}
+        return _Prepared(grant, body, images, width, height, media.orientation, media.references)
 
     async def _key(self, prompt: str) -> str:
         try:
@@ -984,6 +1068,10 @@ class OpenAIImageBackend:
             wire.sent = True
             if request.on_dispatch is not None:
                 request.on_dispatch()
+            if request.on_edit_media_dispatch is not None:
+                request.on_edit_media_dispatch(
+                    prepared.source_orientation, prepared.reference_transfers
+                )
 
         async def check_response(response: httpx2.Response) -> None:
             wire.request_id_sha256 = _request_id(response)
@@ -1195,6 +1283,8 @@ class OpenAIImageBackend:
                 elapsed_seconds=time.monotonic() - started,
                 wire_prompt_sha256=_digest(request.prompt.encode("utf-8")),
                 support_mask_sha256=None if request.mask is None else _digest(request.mask),
+                source_orientation=prepared.source_orientation,
+                reference_transfers=prepared.reference_transfers,
             ),
         )
 
@@ -1457,7 +1547,7 @@ async def send_smoke(
         report["dispatched"] = error.dispatched
         kept, suffix = error.raw_reply, "unverified-reply.json"
     else:
-        report |= {"code": "completed", "evidence": asdict(candidate.evidence)}
+        report |= {"code": "completed", "evidence": candidate.evidence.as_record()}
         kept, suffix = candidate.data, f"candidate.{backend.settings.output_format}"
     report["remaining_after"] = await run_non_abandonable_thread(backend.ledger.remaining)
     stem = f"{grant.job_id}-{uuid4().hex[:8]}"

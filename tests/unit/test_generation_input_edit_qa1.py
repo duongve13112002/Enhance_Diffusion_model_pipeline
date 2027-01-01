@@ -377,6 +377,7 @@ async def test_required_edit_samples_admit_actual_mandatory_roles_before_plannin
     corrector = StubCorrector(state="needs_review")
     envelope = EditSourceEnvelope(
         route_id="test-editor",
+        edit_source_orientation="preserve_bytes",
         geometry=SourceGeometryBounds(min_side=4, max_side=128, max_pixels=128**2, size_multiple=4),
         max_aspect_error=0.02,
         reference_family="flux2",

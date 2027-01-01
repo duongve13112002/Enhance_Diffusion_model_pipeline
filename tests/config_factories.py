@@ -290,6 +290,7 @@ def make_editor_external_client_config(**kwargs: Any) -> EditorExternalClientCon
         **_filled(
             kwargs,
             {
+                "edit_source_orientation": "preserve_bytes",
                 "max_concurrent_requests": 2,
                 "max_prompt_characters": 16_384,
                 "reference_contract_version": "0.1",
@@ -306,7 +307,14 @@ def make_editor_process_config(**kwargs: Any) -> EditorProcessConfig:
 
 def make_editor_service_config(**kwargs: Any) -> EditorServiceConfig:
     return EditorServiceConfig(
-        **_filled(kwargs, {"shutdown_timeout_seconds": 5.0, **_REFERENCE_FREE})
+        **_filled(
+            kwargs,
+            {
+                "edit_source_orientation": "preserve_bytes",
+                "shutdown_timeout_seconds": 5.0,
+                **_REFERENCE_FREE,
+            },
+        )
     )
 
 
@@ -368,6 +376,13 @@ def make_qwen_server_config(**kwargs: Any) -> QwenServerConfig:
 
 
 def make_gemini_editor_settings(**kwargs: Any) -> GeminiEditorSettings:
+    defaults = {
+        "max_input_image_bytes": 16_777_216,
+        "max_total_input_bytes": 256 * 1024 * 1024,
+        "max_input_pixels": 16_777_216,
+    }
+    limits = defaults | kwargs
+    reference_bytes = min(14_680_064, limits["max_total_input_bytes"])
     return GeminiEditorSettings(
         **_filled(
             kwargs,
@@ -380,10 +395,21 @@ def make_gemini_editor_settings(**kwargs: Any) -> GeminiEditorSettings:
                 "timeout_seconds": 120.0,
                 "max_concurrency": 2,
                 "max_reference_images": 4,
-                "max_input_image_bytes": 16_777_216,
+                **defaults,
                 "max_candidate_bytes": 64 * 1024 * 1024,
                 "max_output_pixels": 4_194_304,
-                "max_total_input_bytes": 256 * 1024 * 1024,
+                "edit_source_orientation": "preserve_bytes",
+                "reference_transfer": {
+                    "max_edge_px": 2048,
+                    "min_edge_px": 1,
+                    "max_pixels": min(4_194_304, limits["max_input_pixels"]),
+                    "max_transfer_bytes": min(limits["max_input_image_bytes"], reference_bytes),
+                    "max_total_transfer_bytes": reference_bytes,
+                    "max_original_bytes": 67_108_864,
+                    "max_decode_pixels": 16_777_216,
+                    "max_total_decode_pixels": 67_108_864,
+                    "max_aspect_error": 0.02,
+                },
                 "max_safe_transport_attempts": 1,
                 "trust_env": False,
             },

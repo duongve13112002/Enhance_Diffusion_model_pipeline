@@ -14,9 +14,9 @@ recomputes the same sent bytes. Every reference that is kept has a record of its
 and sent size, byte count and SHA-256; every reference that is left out has a closed reason.
 The kept references are renumbered 1..N in send order, so the code-owned roster names exactly
 the images the generator receives. Acceptance and reference verification keep judging the
-ORIGINAL bytes (``judged_against``). A Qwen-Image generator and the hosted OpenAI editor
-are never resized for: a reference above the cap is dropped (``reference_downscale_unsupported``),
-the others are sent as they are.
+ORIGINAL bytes (``judged_against``). Qwen-Image generation keeps its original-size
+policy. A hosted OpenAI edit plan binds original bytes up to the receiving upload bound.
+The hosted editor fits those bytes only after checking its own ordered consent.
 ``reference_long_side`` (decision 349) is the user's size for a FLUX reference: ``None`` never
 shrinks and a reference over the hardware bound raises ``ReferenceTooLargeError`` (the job fails
 ``reference_too_large_for_hardware``); a value shrinks to that long side and on to the bound,
@@ -53,10 +53,9 @@ JUDGED_AGAINST: Final = "original"
 # Protocol-bound generator family tokens (``generation_pipeline_runtime.FAMILY_*``).
 _FLUX_FAMILY: Final = "flux2"
 _QWEN_FAMILY: Final = "qwen_image"
-_OPENAI_FAMILY: Final = "openai_image"
-# Families whose references are sent as they are or left out, never resized. For the hosted
-# service a consent names the exact bytes, so a derivative would have none.
-_UNRESIZED_FAMILIES: Final = frozenset({_QWEN_FAMILY, _OPENAI_FAMILY})
+HOSTED_OPENAI_EDITOR_FAMILY: Final = "openai_image"
+# Hosted planning and Qwen generation both hand off the exact bytes they admit.
+_UNRESIZED_FAMILIES: Final = frozenset({_QWEN_FAMILY, HOSTED_OPENAI_EDITOR_FAMILY})
 # Protocol-bound value of ``GenerationReferenceSendSettings.size_policy``.
 _KEEP_FIRST_SIZE: Final = "keep_first_size"
 _SIZE_POLICIES: Final = frozenset({_KEEP_FIRST_SIZE, "per_reference"})

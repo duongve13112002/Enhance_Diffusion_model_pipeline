@@ -488,6 +488,8 @@ def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIIma
         path, expected_sha256=hashlib.sha256(encoded).hexdigest()
     )
     return OpenAIImagesEditConfig(
+        edit_source_orientation=binding.edit_source_orientation,
+        reference_transfer=binding.reference_transfer,
         protocol=binding.protocol,
         protocol_revision=binding.protocol_revision,
         endpoint_route=binding.endpoint_route,

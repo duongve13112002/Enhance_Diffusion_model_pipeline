@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, TypeAdapter, model
 
 from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.editor_source_media import SourceOrientationRecord
+from image_correction.image_transfer import ImageTransferRecord
 
 if TYPE_CHECKING:
     from image_correction.editor_contracts import EditorReferenceBinding, EditRequest
@@ -158,6 +160,12 @@ class EditDispatch:
     source_original_sha256: Annotated[
         Sha256Digest | None, Field(exclude_if=lambda value: value is None)
     ] = None
+    source_orientation: Annotated[
+        SourceOrientationRecord | None, Field(exclude_if=lambda value: value is None)
+    ] = None
+    reference_transfers: Annotated[
+        tuple[ImageTransferRecord, ...], Field(exclude_if=lambda value: not value)
+    ] = ()
 
 
 _EDIT_RECEIPTS = TypeAdapter(tuple[EditDispatch, ...])
@@ -203,7 +211,11 @@ def observe_generation_dispatch(positions: tuple[int, ...]) -> None:
 
 
 def observe_edit_dispatch(
-    references: Sequence["EditorReferenceBinding"], *, source_sha256: str | None = None
+    references: Sequence["EditorReferenceBinding"],
+    *,
+    source_sha256: str | None = None,
+    source_orientation: SourceOrientationRecord | None = None,
+    reference_transfers: tuple[ImageTransferRecord, ...] = (),
 ) -> None:
     planned = EDIT_REFERENCE_PLAN.get()
     validate_edit_reference_plan(references, planned, exact=True)
@@ -239,7 +251,17 @@ def observe_edit_dispatch(
                 ),
             )
         )
-    observer(EditDispatch(job_id, uuid4(), tuple(automatic), tuple(user), source_sha256))
+    observer(
+        EditDispatch(
+            job_id,
+            uuid4(),
+            tuple(automatic),
+            tuple(user),
+            source_sha256,
+            source_orientation=source_orientation,
+            reference_transfers=reference_transfers,
+        )
+    )
 
 
 def bind_edit_media(

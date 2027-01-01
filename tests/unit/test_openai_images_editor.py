@@ -12,6 +12,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -22,7 +23,7 @@ from prompt_token_fakes import counter_for, fake_contract, fake_counter
 from pydantic import ValidationError
 
 from image_correction import openai_images_editor as images_module
-from image_correction.config import FLUX_IMAGES_MODEL_VARIANTS
+from image_correction.config import FLUX_IMAGES_MODEL_VARIANTS, load_runtime_settings
 from image_correction.contracts import ImageSize
 from image_correction.edit_compiler import (
     CompiledEditorInstruction,
@@ -228,6 +229,8 @@ def route_projection(selected: OpenAIImagesEditCapabilityEvidence) -> str:
 def config(**overrides: Any) -> OpenAIImagesEditConfig:
     selected_evidence = overrides.pop("capability_evidence", evidence())
     values: dict[str, Any] = {
+        "edit_source_orientation": "preserve_bytes",
+        "reference_transfer": None,
         "reference_manifest_required": False,
         "reference_long_side": None,
         "protocol": "openai_images_edit",
@@ -266,6 +269,18 @@ def config(**overrides: Any) -> OpenAIImagesEditConfig:
         "capability_evidence": selected_evidence,
     }
     values.update(overrides)
+    if values["data_boundary"] == "third_party" and "reference_transfer" not in overrides:
+        values["reference_transfer"] = {
+            "max_edge_px": 10,
+            "min_edge_px": 1,
+            "max_pixels": values["max_input_pixels"],
+            "max_transfer_bytes": values["max_input_image_bytes"],
+            "max_total_transfer_bytes": values["max_total_input_bytes"],
+            "max_original_bytes": 10_000,
+            "max_decode_pixels": 10_000,
+            "max_total_decode_pixels": 20_000,
+            "max_aspect_error": 0.02,
+        }
     # WP12-B2c QA P3-3 and decision 63: exactly a FLUX.2 Klein reference route declares a
     # cap and its raw ceiling; the default admits the whole 100-pixel input budget.
     flux_references = (
@@ -679,6 +694,150 @@ async def test_valid_native_mask_reference_request_uses_ordered_memory_tuples() 
     assert images[0] == ("000-source.png", request.source.data, "image/png")
     assert images[1][0] == "001-reference.png"
     assert call["mask"] == ("000-native-mask.png", request.native_mask.image.data, "image/png")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "policy", ["preserve_bytes", "upright", None], ids=["preserve", "upright", "dev"]
+)
+async def test_multipart_source_orientation_uses_the_binding_policy(policy: str | None) -> None:
+    from test_editor_client import rotated_request
+
+    request = rotated_request(edit_request())
+    original = request.source.data
+    if policy is None:
+        root = Path(__file__).resolve().parents[2]
+        editor = load_runtime_settings("configs/dev.yaml", root).settings.editor
+        policy = editor.openai_images_routes["sdxl-images-edit"].edit_source_orientation
+        assert editor.local_services["sdxl"].edit_source_orientation == policy == "upright"
+    settings = config(edit_source_orientation=policy)
+    transport = FakeTransport()
+    client = adapter(transport, settings=settings)
+    result = await client.edit(request, route_instruction(request, settings))
+
+    if policy == "preserve_bytes":
+        assert result.reason_codes == ("openai_images_mask_geometry_invalid",)
+        assert not transport.calls
+        return
+    assert result.status is EditorResultStatus.COMPLETED and result.provenance is not None
+    record = result.provenance.source_orientation
+    assert record is not None
+    actual = transport.calls[0]["images"][0][1]
+    assert record.original_sha256 == hashlib.sha256(original).hexdigest()
+    assert record.sent_sha256 == hashlib.sha256(actual).hexdigest()
+    assert record.original_size == (3, 4) and record.displayed_size == (4, 3)
+    assert actual != original
+    assert request.native_mask is not None
+    sent_mask = transport.calls[0]["mask"][1]
+    assert sent_mask == request.native_mask.image.data
+    with Image.open(io.BytesIO(actual)) as image, Image.open(io.BytesIO(sent_mask)) as mask:
+        assert image.size == mask.size == (4, 3) and not image.getexif()
+
+
+def test_pipeline_sends_third_party_reference_from_its_ordered_original(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import test_correction_pipeline as pipeline_fixtures
+    from test_correction_pipeline import (
+        NATIVE_ONLY_PRESERVATION,
+        CorrectionPipeline,
+        pipeline_input,
+        technical_report,
+        visual_report,
+    )
+
+    from image_correction.reference_downscale import ReferenceCap
+
+    # The transport decodes real PNGs. The generic pipeline fixtures use opaque byte strings.
+    for label, color in (("SOURCE", "black"), ("CANDIDATE", "red")):
+        data = encoded_image("PNG", color=color)
+        monkeypatch.setattr(pipeline_fixtures, f"{label}_BYTES", data)
+        monkeypatch.setattr(pipeline_fixtures, f"{label}_SHA256", hashlib.sha256(data).hexdigest())
+    selected = config(
+        capability_evidence=evidence(
+            data_boundary="third_party",
+            mask_transport=MaskTransport.NONE,
+            mask_empty_full_partial_tested=False,
+            mask_source_canvas_tested=False,
+        ),
+        reference_max_pixels=16,
+        max_raw_reference_pixels=400,
+    )
+    work = pipeline_input()
+    request = work.edit_request
+    assert request is not None and work._edit_reference_plan is None
+    ref = image_payload("reference-image", ImageRole.REFERENCE, color="blue", size=(20, 20))
+    binding = (
+        edit_request()
+        .references[0]
+        .model_copy(
+            update={
+                "image": ref,
+                "requirement_ids": (request.requirements[0].requirement_id,),
+                "edit_ids": (request.edits[0].edit_id,),
+                "region_ids": (request.regions[0].region_id,),
+            }
+        )
+    )
+    dispatch = request.model_copy(
+        update={
+            "capabilities": openai_images_capabilities_from_config(selected),
+            "references": (binding,),
+            "edits": (
+                request.edits[0].model_copy(update={"reference_ids": (binding.reference_id,)}),
+            ),
+        }
+    )
+    requested_sizes: list[tuple[tuple[int, int], ...]] = []
+    original_check = FluxPromptTokenCounter.check_sent
+
+    def check_sent(self: FluxPromptTokenCounter, prompt: str, **kwargs: Any) -> Any:
+        requested_sizes.append(tuple(kwargs["sizes"]))
+        return original_check(self, prompt, **kwargs)
+
+    monkeypatch.setattr(FluxPromptTokenCounter, "check_sent", check_sent)
+    transport = FakeSyncTransport()
+    adapter = OpenAIImagesEditorAdapter(
+        selected, lambda: SECRET, transport=transport, prompt_token_counter=counter_for(selected)
+    )
+    try:
+        result = CorrectionPipeline(
+            editor=adapter,
+            compiler=lambda request: route_instruction(request, selected),
+            technical_verifier=lambda _request, _result: technical_report(),
+            visual_verifier=lambda _request, _result, _technical: visual_report(),
+            preservation=NATIVE_ONLY_PRESERVATION,
+            reference_cap=ReferenceCap(
+                max_pixels=16,
+                size_multiple=1,
+                max_decode_pixels=400,
+                max_aspect_error=0.02,
+                size_policy="per_reference",
+                long_side=4,
+                shrink=True,
+            ),
+            reference_transfer_at_editor=True,
+        ).run(
+            work.model_copy(
+                update={"edit_request": dispatch, "user_reference_ids": (binding.reference_id,)}
+            )
+        )
+    finally:
+        adapter.close()
+
+    assert result.editor_result is not None, result.reason_codes
+    assert result.editor_result.status is EditorResultStatus.COMPLETED, (
+        result.editor_result.reason_codes
+    )
+    (call,) = transport.calls
+    _, (_, sent, _) = call["images"]  # type: ignore[misc]
+    assert requested_sizes == [((4, 3), (4, 4))]
+    with Image.open(io.BytesIO(sent)) as opened:
+        assert opened.size == (4, 4)
+    assert result.editor_result.provenance is not None
+    (transfer,) = result.editor_result.provenance.reference_transfers
+    assert transfer.original_sha256 == ref.descriptor.sha256
+    assert transfer.transfer_sha256 == hashlib.sha256(sent).hexdigest()
 
 
 @pytest.mark.asyncio

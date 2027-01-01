@@ -4121,6 +4121,7 @@ def _hosted_edit_source_envelope(
             size_multiple=limits.edge_multiple,
         ),
         max_aspect_error=max_aspect_error,
+        edit_source_orientation=service.edit_source_orientation,
         reference_family=FAMILY_OPENAI_IMAGE if references else None,
         reference_settings=(
             GenerationReferenceSendSettings(
@@ -4214,6 +4215,9 @@ def _edit_source_envelope(resolved: ResolvedRuntimeSettings) -> EditSourceEnvelo
         route_id=route_id,
         geometry=geometry,
         max_aspect_error=listener.reference_max_aspect_error,
+        edit_source_orientation=(
+            listener.edit_source_orientation if binding is None else binding.edit_source_orientation
+        ),
         reference_family=family,
         reference_settings=refs,
         max_reference_images=0 if binding is None else binding.max_reference_images,

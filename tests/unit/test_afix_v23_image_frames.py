@@ -221,7 +221,7 @@ def test_edit_source_resize_fits_receiving_grid(
     geometry = SourceGeometryBounds(
         min_side=32, max_side=1536, max_pixels=1_048_576, size_multiple=32
     )
-    envelope = EditSourceEnvelope("managed-editor", geometry, 0.02)
+    envelope = EditSourceEnvelope("managed-editor", geometry, 0.02, "preserve_bytes")
     transformed = prepare_edit_source(
         data,
         source,
@@ -260,7 +260,7 @@ def test_edit_source_fit_respects_both_pixel_bounds(
     geometry = SourceGeometryBounds(
         min_side=16, max_side=96, max_pixels=geometry_pixels, size_multiple=16
     )
-    envelope = EditSourceEnvelope("managed-editor", geometry, 0.02)
+    envelope = EditSourceEnvelope("managed-editor", geometry, 0.02, "preserve_bytes")
 
     width, height = envelope.fit(*original, max(original), request_pixels)
 
@@ -282,7 +282,7 @@ def test_equal_long_side_checks_preserved_bytes_against_receiving_grid(width: in
         outside_user_mask_change="deliver_unverified",
     )
     geometry = SourceGeometryBounds(min_side=32, max_side=96, max_pixels=96**2, size_multiple=32)
-    envelope = EditSourceEnvelope("managed-editor", geometry, 0.02)
+    envelope = EditSourceEnvelope("managed-editor", geometry, 0.02, "preserve_bytes")
     if width == 64:
         prepared = prepare_edit_source(
             data, source, settings, max_decode_pixels=96**2, max_pixels=96**2, envelope=envelope

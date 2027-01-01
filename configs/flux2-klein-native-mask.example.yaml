@@ -375,6 +375,7 @@ editor:
     negative_prompt: null
     max_negative_prompt_characters: 1024
     reference_manifest_required: true
+    edit_source_orientation: upright
     backend: flux2_klein_native_mask
     flux_global_edit:
       guidance_scale: 1.0

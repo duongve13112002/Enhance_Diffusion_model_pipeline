@@ -288,6 +288,8 @@ editor:
   # `mask_image` wiring is unconfirmed, so mask_encoding is none.
   openai_images:
     reference_manifest_required: false
+    edit_source_orientation: upright
+    reference_transfer: null
     protocol: openai_images_edit
     protocol_revision: openai-3.13.0
     endpoint_route: /images/edits

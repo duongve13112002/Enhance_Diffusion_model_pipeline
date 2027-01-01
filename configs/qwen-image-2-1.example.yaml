@@ -381,6 +381,7 @@ editor:
     negative_prompt: null
     max_negative_prompt_characters: 1024
     reference_manifest_required: true
+    edit_source_orientation: upright
     backend: qwen_image_2_1
     prompt_contract:
       model_family: qwen-image-2.1

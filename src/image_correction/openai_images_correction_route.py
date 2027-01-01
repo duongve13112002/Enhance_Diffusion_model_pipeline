@@ -85,6 +85,7 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_placed_exterior import editor_placed_verification
 from image_correction.editor_projection import EditorTextPlan, unplanned_editor_text
+from image_correction.editor_source_media import prepare_editor_source
 from image_correction.global_edits import attested_global_removal_edit
 from image_correction.masking import CandidateMaskSelection, build_edit_support
 from image_correction.openai_edit_reference_media import (
@@ -444,6 +445,8 @@ class OpenAIImagesCorrectionRouteExecutor:
             or config.model != images.model
             or config.model_variant != images.model_variant
             or config.data_boundary != images.data_boundary
+            or config.edit_source_orientation != images.edit_source_orientation
+            or config.reference_transfer != images.reference_transfer
             or config.provider_id != images.provider_id
             or config.runtime_id != images.runtime_id
             or config.runtime_revision != images.runtime_revision
@@ -485,14 +488,26 @@ class OpenAIImagesCorrectionRouteExecutor:
             max_input_pixels=config.max_input_pixels,
             max_raw_reference_pixels=config.max_raw_reference_pixels,
         )
-        # Decision 55: references above the route's cap are downscaled by the pipeline
-        # before transport, so a managed or remote provider receives the same bytes.
+        if self._source_geometry is None and config.reference_transfer is not None:
+            self._source_geometry = SourceGeometryBounds(
+                min_side=config.source_size_multiple,
+                max_side=config.max_input_pixels // config.source_size_multiple,
+                max_pixels=config.max_input_pixels,
+                size_multiple=config.source_size_multiple,
+                max_reference_pixels=min(
+                    config.reference_transfer.max_decode_pixels,
+                    config.max_raw_reference_pixels or config.reference_transfer.max_decode_pixels,
+                ),
+            )
+        # Decision 55 keeps the pipeline cap for self-hosted routes. Hosted references
+        # cross the permission gate as originals and the adapter applies the same route cap.
         # Decision 63: the decode bound is the raw ceiling itself. Preflight has admitted
         # every reference up to it, so a lower bound would refuse each one it admitted for
         # downscaling, and a higher one could never be reached.
         self._reference_cap = (
             None
-            if config.reference_max_pixels is None
+            if config.reference_transfer is not None
+            or config.reference_max_pixels is None
             or config.max_raw_reference_pixels is None
             or config.reference_size_policy is None
             else ReferenceCap(
@@ -750,9 +765,9 @@ class OpenAIImagesCorrectionRouteExecutor:
             for region in request.regions
         ):
             raise CapacityOneRouteRefusalError(self._service_id, "request region")
-        assert self._listener is not None
         if (
-            sum(
+            self._listener is not None
+            and sum(
                 reference.image.descriptor.size.width * reference.image.descriptor.size.height
                 for reference in request.references
             )
@@ -786,7 +801,11 @@ class OpenAIImagesCorrectionRouteExecutor:
             )
             if bounded <= 0:
                 raise TimeoutError("Images Edit deadline expired before transport")
-            budget_refusal = self._prompt_budget_refusal(request, instruction)
+            budget_refusal = (
+                None
+                if self._config.reference_transfer is not None and request.references
+                else self._prompt_budget_refusal(request, instruction)
+            )
             if budget_refusal is not None:
                 return budget_refusal
             config = self._config.model_copy(update={"request_timeout_seconds": float(bounded)})
@@ -888,13 +907,10 @@ class OpenAIImagesCorrectionRouteExecutor:
     def unplanned_references_fit(
         self, descriptor: UnplannedEditDispatch, inputs: UnplannedInputs
     ) -> bool:
-        """Whether this route sends the job's images within its limits, every user reference
-        exactly as uploaded (zero editor calls; a job without references is checked too).
+        """Check the roster and fixed media with zero editor calls.
 
-        It applies the send-time limits: the reference count, the client's byte and pixel limits
-        for the source, the references and the encoded mask, the listener's pixel total and the
-        route's reference cap, which must leave the request unchanged. A job whose images would be
-        refused, dropped or resized on the way is refused at admission.
+        A self-hosted route requires uploads that already fit its reference geometry.
+        Hosted derivatives are fitted at dispatch from the authorized original roster.
         """
 
         if not unplanned_instruction_fits(descriptor.instruction):
@@ -932,7 +948,22 @@ class OpenAIImagesCorrectionRouteExecutor:
 
         config = self._config
         references = [item.image.descriptor for item in sent.references]
-        images = [sent.source.descriptor, *references]
+        try:
+            source, _ = prepare_editor_source(
+                sent, config.edit_source_orientation, max_image_pixels=config.max_input_pixels
+            )
+        except (OSError, ValueError):
+            return False
+        images = [source.descriptor]
+        transfer = config.reference_transfer
+        if transfer is None:
+            images.extend(references)
+        elif (
+            sum(item.byte_count for item in references) > transfer.max_original_bytes
+            or sum(item.size.width * item.size.height for item in references)
+            > transfer.max_total_decode_pixels
+        ):
+            return False
         total = sum(item.byte_count for item in images)
         if sent.native_mask is not None:
             mask = sent.native_mask.image
@@ -982,9 +1013,9 @@ class OpenAIImagesCorrectionRouteExecutor:
             )
             sent = self._unplanned_sent(built, inputs.user_mask)
             instruction = self._compile_instruction(sent)
-            return (
-                len(instruction.text) <= self._config.max_prompt_characters
-                and self._prompt_budget_refusal(sent, instruction) is None
+            return len(instruction.text) <= self._config.max_prompt_characters and (
+                (self._config.reference_transfer is not None and bool(sent.references))
+                or self._prompt_budget_refusal(sent, instruction) is None
             )
         except (RuntimeError, TypeError, ValueError):
             # A token counter that cannot be set up (``PromptCounterSetupError``) proves no fit.
@@ -997,8 +1028,8 @@ class OpenAIImagesCorrectionRouteExecutor:
 
         Run at the start of the attempt and twice in ``_send``. Everything is read afresh: the
         record must be exactly what the stored request, source, mask, references and policy
-        produce for this route, the permissions must still hold, and ``sent`` must be the request
-        they build, so a reference resized on the way is refused here.
+        produce for this route, the permissions must still hold and ``sent`` must carry the
+        original references. The hosted adapter fits them after this check.
         """
 
         settings = self._resolved.settings
@@ -1107,6 +1138,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 cancel_requested=attempt.cancelled,
                 size_multiple=route_size_multiple(self._source_geometry),
                 reference_cap=self._reference_cap,
+                reference_transfer_at_editor=self._config.reference_transfer is not None,
                 optional_policy=optional_check_policy_from(self._resolved.settings),
                 global_structure=global_structure_parameters_from(self._resolved.settings),
                 global_structure_decides=global_structure_decides_from(self._resolved.settings),
@@ -1264,6 +1296,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                         ].verify_with_diagnostic_support,
                         source_geometry=self._source_geometry,
                         reference_cap=self._reference_cap,
+                        reference_transfer_at_editor=self._config.reference_transfer is not None,
                         compiler=self._compile_instruction,
                         # Decision 289a: only a mask-free route may run editor-placed ADDs.
                         editor_placed=editor_placed_verification(

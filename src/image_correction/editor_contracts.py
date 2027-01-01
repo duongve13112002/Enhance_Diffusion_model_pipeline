@@ -24,6 +24,8 @@ from pydantic import (
 
 from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.editor_source_media import SourceOrientationRecord
+from image_correction.image_transfer import ImageTransferRecord
 from image_correction.prompt_contract import (
     PromptContract,
     family_for_backend,
@@ -1147,6 +1149,8 @@ class RawCandidateProvenance(EditorContractModel):
     source_sha256: Sha256Digest | None = None
     execution_precision: TorchExecutionPrecision | None = None
     denoise_schedule: DenoiseSchedule | None = None
+    source_orientation: SourceOrientationRecord | None = None
+    reference_transfers: tuple[ImageTransferRecord, ...] = ()
 
     @model_serializer(mode="wrap")
     def compatibility_dump(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1159,6 +1163,10 @@ class RawCandidateProvenance(EditorContractModel):
             payload.pop("qwen_geometry", None)
         if self.source_sha256 is None:
             payload.pop("source_sha256", None)
+        if self.source_orientation is None:
+            payload.pop("source_orientation", None)
+        if not self.reference_transfers:
+            payload.pop("reference_transfers", None)
         return payload
 
     reference_inputs: tuple[ReferenceInputProvenance, ...] = ()

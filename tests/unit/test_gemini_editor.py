@@ -7,6 +7,8 @@ import base64
 import hashlib
 import inspect
 import io
+import json
+import random
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
@@ -25,6 +27,7 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from PIL import Image
 from pydantic import ValidationError
 
+from image_correction import gemini_editor as gemini_editor_module
 from image_correction.contracts import CloudLogicalCallCapabilityError, ImageSize
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -769,6 +772,125 @@ async def test_request_order_config_raw_output_and_client_cleanup(manifest_requi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fit", "policy"), [(True, "upright"), (False, "upright"), (True, "preserve_bytes")]
+)
+async def test_hosted_editor_fits_only_after_original_reference_binding(
+    fit: bool, policy: str
+) -> None:
+    request = edit_request()
+    exif = Image.Exif()
+    exif[274] = 6
+    with io.BytesIO() as target:
+        Image.new("RGB", (3, 4), "purple").save(target, format="PNG", exif=exif)
+        rotated = target.getvalue()
+    source = ImagePayload(
+        data=rotated,
+        descriptor=request.source.descriptor.model_copy(
+            update={"sha256": hashlib.sha256(rotated).hexdigest(), "byte_count": len(rotated)}
+        ),
+    )
+    request = request.model_copy(update={"source": source})
+    settings = make_gemini_editor_settings(edit_source_orientation=policy)
+    transfer = settings.reference_transfer.model_copy(
+        update={
+            "max_edge_px": 3,
+            "max_aspect_error": 0.15,
+            **({} if fit else {"max_transfer_bytes": 1}),
+        }
+    )
+    settings = settings.model_copy(update={"reference_transfer": transfer})
+    fake = FakeInteractions(interaction())
+    instance, _, _, ledger = adapter(fake, settings=settings)
+
+    result = await instance.edit(request, compile_gemini_instruction(request))
+    if policy == "preserve_bytes":
+        assert result.reason_codes == ("gemini_input_image_invalid",)
+        assert not fake.calls
+        assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+        return
+    if not fit:
+        assert result.reason_codes == ("gemini_reference_transfer_invalid",)
+        assert not fake.calls
+        assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+        return
+
+    assert result.provenance is not None
+    assert result.provenance.source_orientation is not None
+    assert result.provenance.source_orientation.original_size == (3, 4)
+    assert result.provenance.source_orientation.sent_size == (4, 3)
+    (reference,) = result.provenance.reference_transfers
+    sent = base64.b64decode(fake.calls[0]["input"][3]["data"])
+    assert reference.original_sha256 == request.references[0].image.descriptor.sha256
+    assert reference.transfer_sha256 == hashlib.sha256(sent).hexdigest()
+    assert (reference.transfer_width, reference.transfer_height) == (3, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("inline_room", [12_000, 128])
+async def test_inline_budget_includes_prompt_source_guide_and_base64(
+    monkeypatch: pytest.MonkeyPatch, inline_room: int
+) -> None:
+    settings = make_gemini_editor_settings()
+    monkeypatch.setattr(gemini_editor_module, "GEMINI_INLINE_REQUEST_BYTE_LIMIT", inline_room)
+    request = edit_request()
+    binding = request.references[0]
+    with (
+        Image.frombytes("RGB", (192, 192), random.Random(42).randbytes(192 * 192 * 3)) as image,
+        io.BytesIO() as target,
+    ):
+        image.save(target, "PNG")
+        data = target.getvalue()
+    reference = binding.image.model_copy(
+        update={
+            "data": data,
+            "descriptor": binding.image.descriptor.model_copy(
+                update={
+                    "size": ImageSize(width=192, height=192),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "byte_count": len(data),
+                }
+            ),
+        }
+    )
+    request = request.model_copy(
+        update={"references": (binding.model_copy(update={"image": reference}),)}
+    )
+    transport = FakeInteractions(interaction())
+    instance, _, _, ledger = adapter(transport, settings=settings)
+    result = await instance.edit(request, compile_gemini_instruction(request))
+    if inline_room == 128:
+        assert result.reason_codes == ("gemini_reference_transfer_invalid",)
+        assert not transport.calls and await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+        return
+    (call,) = transport.calls
+    body = {key: value for key, value in call.items() if key != "timeout"}
+    body["input"] = [{"type": "user_input", "content": body["input"]}]
+    wire_bytes = len(json.dumps(body, separators=(",", ":")).encode())
+    assert wire_bytes == gemini_editor_module._inline_request_size(settings, call["input"])
+    assert wire_bytes <= inline_room
+    assert result.provenance is not None
+    (record,) = result.provenance.reference_transfers
+    assert record.original_sha256 == reference.descriptor.sha256
+    assert record.transfer_sha256 != record.original_sha256
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_input_pixel_limit_refuses_before_the_call() -> None:
+    request = edit_request()
+    settings = make_gemini_editor_settings(max_input_pixels=11)
+    transport = FakeInteractions(interaction())
+    instance, _, loader, ledger = adapter(transport, settings=settings)
+
+    result = await instance.edit(request, compile_gemini_instruction(request))
+
+    assert result.reason_codes == ("gemini_input_image_invalid",)
+    assert not transport.calls and loader.calls == 0
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+
+
+@pytest.mark.asyncio
 async def test_preflight_client_builds_the_edit_client_and_closes_it_without_spending() -> None:
     interactions_client = FakeInteractions(interaction())
     instance, factory, loader, ledger = adapter(interactions_client)
@@ -836,6 +958,7 @@ async def test_non_default_image_limits_reach_adapter_and_fail_before_provider(
         max_image_bytes=len(request.source.data) - 1,
         max_output_pixels=12,
     )
+    gemini["reference_transfer"]["max_transfer_bytes"] = gemini["max_image_bytes"]
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     mapped = gemini_adapter_settings_from_runtime(resolved)
     instance, _, loader, ledger = adapter(

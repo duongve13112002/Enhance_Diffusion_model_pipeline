@@ -101,6 +101,7 @@ editor:
   openai_images_routes: {}
   gemini:
     reference_manifest_required: false
+    edit_source_orientation: preserve_bytes
     enabled: false
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -112,12 +113,24 @@ editor:
     max_reference_images: 4
     max_image_bytes: 16777216
     max_total_image_bytes: 67108864
+    max_input_pixels: 16777216
+    reference_transfer:
+      max_edge_px: 2048
+      min_edge_px: 1
+      max_pixels: 4194304
+      max_transfer_bytes: 14680064
+      max_total_transfer_bytes: 14680064
+      max_original_bytes: 67108864
+      max_decode_pixels: 16777216
+      max_total_decode_pixels: 67108864
+      max_aspect_error: 0.02
     max_output_bytes: 16777216
     max_output_pixels: 4194304
     request_timeout_seconds: 180.0
     transport_retries: 0
   local:
     reference_manifest_required: false
+    edit_source_orientation: upright
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -247,6 +260,7 @@ editor:
   local_services:
     sdxl:
       reference_manifest_required: false
+      edit_source_orientation: upright
       backend: sdxl_inpainting
       model_package_id: null
       model_family: null

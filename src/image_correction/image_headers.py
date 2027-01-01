@@ -160,6 +160,28 @@ def read_webp_animated(data: bytes) -> bool:
     return _read_webp_metadata(data)[0]
 
 
+def read_webp_canvas_size(data: bytes) -> tuple[int, int]:
+    """Read the first WebP chunk's canvas before Pillow allocates its decoder."""
+    if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        raise ValueError("WebP RIFF header is missing")
+    kind = data[12:16]
+    length = int.from_bytes(data[16:20], "little")
+    body = data[20:30]
+    # WebP wire terms: extended dimensions are 24-bit. VP8 and VP8L use 14 bits.
+    side_mask = (1 << 14) - 1
+    if kind == b"VP8X" and min(length, len(body)) >= _VP8X_BODY_BYTES:
+        return 1 + int.from_bytes(body[4:7], "little"), 1 + int.from_bytes(body[7:10], "little")
+    if kind == b"VP8L" and min(length, len(body)) >= 5 and body[0] == 0x2F:
+        packed = int.from_bytes(body[1:5], "little")
+        return 1 + (packed & side_mask), 1 + ((packed >> 14) & side_mask)
+    if kind == b"VP8 " and min(length, len(body)) >= 10 and body[3:6] == b"\x9d\x01\x2a":
+        width = int.from_bytes(body[6:8], "little") & side_mask
+        height = int.from_bytes(body[8:10], "little") & side_mask
+        if width and height:
+            return width, height
+    raise ValueError("WebP canvas header is invalid")
+
+
 def _read_webp_metadata(data: bytes) -> tuple[bool, int]:
     if type(data) is not bytes or len(data) < 12 or data[:4] != b"RIFF":
         raise ValueError("WebP RIFF header is missing")
@@ -233,12 +255,19 @@ def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedI
         raise ValueError("image could not be decoded")
     if type(max_image_pixels) is not int or max_image_pixels < 1:
         raise ValueError("image pixel bound is invalid")
+    webp_size = None
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        webp_size = read_webp_canvas_size(data)
+        if webp_size[0] * webp_size[1] > max_image_pixels:
+            raise ImagePixelBoundError("image pixel count exceeds its configured bound")
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(data)) as opened:
                 image_format = opened.format
                 size = opened.size
+                if webp_size is not None and size != webp_size:
+                    raise ValueError("WebP decoder dimensions differ from the canvas header")
                 if size[0] * size[1] > max_image_pixels:
                     raise ImagePixelBoundError("image pixel count exceeds its configured bound")
                 orientation = read_image_orientation(data, opened)

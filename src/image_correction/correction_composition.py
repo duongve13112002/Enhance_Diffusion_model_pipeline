@@ -435,6 +435,7 @@ class CorrectionEditorRoute:
     compiler: InstructionCompiler = compile_edit_instruction
     # Decisions 289a/291a: the editor-placed pass policy of a mask-free route, or None.
     editor_placed: EditorPlacedVerification | None = None
+    reference_transfer_at_editor: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.capabilities, EditorCapabilities):
@@ -757,6 +758,7 @@ class ReviewedCorrectionComposer:
             cancel_requested=cancel_requested,
             size_multiple=route_size_multiple(route.source_geometry),
             reference_cap=route.reference_cap,
+            reference_transfer_at_editor=route.reference_transfer_at_editor,
             editor_placed=route.editor_placed,
             optional_policy=self._optional_policy,
             global_structure=self._global_structure,

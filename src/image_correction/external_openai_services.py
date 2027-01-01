@@ -204,6 +204,8 @@ def openai_images_config_from_settings(
             height=settings.fixed_output_height,
         )
     return OpenAIImagesEditConfig(
+        edit_source_orientation=settings.edit_source_orientation,
+        reference_transfer=settings.reference_transfer,
         protocol=settings.protocol,
         protocol_revision=settings.protocol_revision,
         endpoint_route=settings.endpoint_route,

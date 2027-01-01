@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
 import threading
 import time
 
 import httpx
 import pytest
+from PIL import Image
 from test_flux2_editor import flux_capabilities
 from test_local_editor import capabilities, completed_result, failed_result, make_request
 
@@ -28,6 +31,7 @@ from image_correction.editor_service import (
     editor_service_config_from_settings,
     editor_service_from_settings,
 )
+from image_correction.editor_source_media import EditSourceOrientation
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem, LocalEditorError
 from tests.config_factories import gguf_package_identity, make_editor_service_config
 
@@ -116,6 +120,7 @@ def service(
     max_output_bytes: int = 1_000_000,
     request_deadline_seconds: float = 2,
     worker_startup_timeout_seconds: float = 2.0,
+    edit_source_orientation: EditSourceOrientation = "preserve_bytes",
 ) -> EditorManagedService:
     def factory(slot: int) -> EditorBackendRegistry:
         registry = EditorBackendRegistry()
@@ -124,6 +129,7 @@ def service(
 
     return EditorManagedService(
         make_editor_service_config(
+            edit_source_orientation=edit_source_orientation,
             max_image_bytes=1_000_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=2_000_000,
@@ -139,6 +145,30 @@ def service(
         capabilities(max_concurrent_requests=max(2, worker_count * 2)),
         factory,
     )
+
+
+@pytest.mark.parametrize("policy", ["preserve_bytes", "upright"])
+def test_native_editor_applies_profile_before_dispatch(policy: EditSourceOrientation) -> None:
+    exif = Image.Exif()
+    exif[274] = 3
+    request = make_request("complete-orientation")
+    width = request.source.descriptor.size.width
+    height = request.source.descriptor.size.height
+    with io.BytesIO() as target:
+        Image.new("RGB", (width, height), "red").save(target, format="PNG", exif=exif)
+        source = target.getvalue()
+    request = make_request("complete-orientation", source_bytes=source)
+    instance = service(1, tracker(), edit_source_orientation=policy)
+    try:
+        result = instance.edit(request)
+    finally:
+        instance.close()
+    assert result.provenance is not None
+    record = result.provenance.source_orientation
+    assert record is not None
+    assert record.original_sha256 == hashlib.sha256(source).hexdigest()
+    assert (record.sent_sha256 != record.original_sha256) == (policy == "upright")
+    assert record.sent_size == record.displayed_size == (width, height)
 
 
 def _capacity_one() -> EditorCapabilities:
@@ -667,6 +697,7 @@ async def test_asgi_deadline_covers_slow_request_stream_and_releases_admission()
                 headers={"Authorization": "Bearer service-test"},
             )
             assert info.json()["active_endpoint_requests"] == 0
+            assert info.json()["edit_source_orientation"] == managed.config.edit_source_orientation
     finally:
         managed.close()
 

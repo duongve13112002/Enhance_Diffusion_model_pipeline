@@ -182,6 +182,8 @@ _HOST_CHECK_DISTANCE = 0.08
 
 # Exact project-import closure of this entry point, independently tested.
 IMPLEMENTATION_FILES = (
+    "editor_reference_transfer.py",
+    "editor_source_media.py",
     "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",

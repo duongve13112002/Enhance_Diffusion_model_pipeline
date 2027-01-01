@@ -211,6 +211,7 @@ from image_correction.generation_planning import (
 from image_correction.generation_prompt_composition import ROSTER_LINEAGE_KEY
 from image_correction.generation_reference_send import (
     CAP_REFERENCE_SEND_DROPPED,
+    HOSTED_OPENAI_EDITOR_FAMILY,
     ReferenceSendBindingError,
     ReferenceSendPlan,
     plan_reference_send,
@@ -3699,6 +3700,12 @@ class GenerationPipelineService:
         if host_pixels is not None:
             source_pixels = min(source_pixels, host_pixels)
         reference_settings = envelope.reference_settings
+        reference_pixels = request_pixels
+        if (
+            reference_settings is not None
+            and envelope.reference_family != HOSTED_OPENAI_EDITOR_FAMILY
+        ):
+            reference_pixels = reference_settings.max_decode_pixels
         reference_limit = (
             min(correction.max_reference_images, envelope.max_reference_images)
             if reference_settings is not None and envelope.reference_family is not None
@@ -3707,11 +3714,7 @@ class GenerationPipelineService:
         return _EditReceivingLimits(
             candidate_max_pixels=source_pixels,
             reference_limit=reference_limit,
-            reference_max_pixels=(
-                reference_settings.max_decode_pixels
-                if reference_settings is not None
-                else request_pixels
-            ),
+            reference_max_pixels=reference_pixels,
             request_image_max_pixels=request_pixels,
             corrected_max_pixels=envelope.corrected_max_image_pixels or source_pixels,
         )
@@ -6282,6 +6285,16 @@ class GenerationPipelineService:
         family = envelope.reference_family
         if settings is None or family is None or len(records) > envelope.max_reference_images:
             raise StageFailureError("edit_reference_envelope_exceeded")
+        consent_at_editor = family == HOSTED_OPENAI_EDITOR_FAMILY
+        if consent_at_editor and envelope.host_max_image_pixels is not None:
+            # Preserve the uploaded roster through correction. The authorized editor applies
+            # its destination ceiling after checking the original ordered grant.
+            settings = settings.model_copy(
+                update={
+                    "max_pixels": envelope.host_max_image_pixels,
+                    "max_decode_pixels": envelope.host_max_image_pixels,
+                }
+            )
         if run.submission.input_image is None:
             # An optional retrieved canvas still admits its references through the generation
             # retrieval profile before choosing to edit instead of generating.
@@ -6321,13 +6334,17 @@ class GenerationPipelineService:
                     and byte_count > envelope.editor_max_total_input_bytes
                 )
             )
-            if pixels > envelope.max_total_reference_pixels or over_bytes:
+            if not consent_at_editor and (
+                pixels > envelope.max_total_reference_pixels or over_bytes
+            ):
                 if users and users.issubset(item.blob_id for item in plan.records[:index]):
                     plan = _trim_edit_reference_tail(plan, records, index)
                 else:
                     over_capacity = True
                 break
         run.record["edit_reference_send"] = {"route_id": envelope.route_id, **plan.document}
+        if consent_at_editor:
+            run.record["edit_reference_send"]["transport_stage"] = "authorized_editor"
         if plan.dropped:
             run.caps.add(CAP_REFERENCE_SEND_DROPPED)
             sent = {item.blob_id for item in plan.records}

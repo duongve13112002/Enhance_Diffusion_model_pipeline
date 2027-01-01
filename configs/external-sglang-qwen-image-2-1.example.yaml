@@ -295,6 +295,8 @@ editor:
   # divisible by 32, which source_size_multiple preflights below.
   openai_images:
     reference_manifest_required: false
+    edit_source_orientation: upright
+    reference_transfer: null
     reference_long_side: null
     protocol: openai_images_edit
     protocol_revision: openai-3.13.0

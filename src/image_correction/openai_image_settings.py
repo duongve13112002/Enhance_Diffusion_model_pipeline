@@ -16,6 +16,8 @@ from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
 
+from .editor_reference_transfer import EditorReferenceTransferSettings
+from .editor_source_media import EditSourceOrientation
 from .job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
 from .json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from .openai_transport_safety import validate_openai_model_identifier
@@ -213,6 +215,8 @@ class OpenAIImageSettings(_Profile):
     endpoint: StrictStr
     credential_ref: StrictStr
     image_transfer_policy: Literal["forbidden", "per_job_opt_in"]
+    edit_source_orientation: EditSourceOrientation
+    reference_transfer: EditorReferenceTransferSettings
     size: StrictStr
     # ``configured``: the source must already have ``size``. ``source``: ask for its own size.
     edit_canvas: Literal["configured", "source"]
@@ -292,6 +296,14 @@ class OpenAIImageSettings(_Profile):
             raise ValueError("model_id must name exactly one admitted OpenAI image model")
         row = self.model
         limits = row.limits
+        self.reference_transfer.check_destination(
+            image_bytes=self.max_input_image_bytes,
+            # Base64 writes four characters per three bytes; the full body is checked at send.
+            set_bytes=self.max_request_bytes // 4 * 3,
+            pixels=self.max_input_pixels,
+        )
+        if self.reference_transfer.max_edge_px > limits.max_edge:
+            raise ValueError("reference_transfer edge exceeds the destination model limit")
         if (self.complexity is None) != (not row.complexity_levels) or (
             self.complexity is not None and self.complexity not in row.complexity_levels
         ):

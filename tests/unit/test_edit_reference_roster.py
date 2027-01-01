@@ -99,12 +99,18 @@ async def test_edit_source_reference_preflight(
     )
     geometry = SourceGeometryBounds(min_side=4, max_side=64, max_pixels=64**2, size_multiple=4)
     if mode.endswith("without_reference_support"):
-        envelope = EditSourceEnvelope(route_id="primary", geometry=geometry, max_aspect_error=0.02)
+        envelope = EditSourceEnvelope(
+            route_id="primary",
+            geometry=geometry,
+            max_aspect_error=0.02,
+            edit_source_orientation="preserve_bytes",
+        )
     elif mode == "missing_envelope":
         envelope = None
     else:
         envelope = EditSourceEnvelope(
             route_id="primary",
+            edit_source_orientation="preserve_bytes",
             geometry=geometry,
             max_aspect_error=0.02,
             reference_family=family,
@@ -229,6 +235,7 @@ async def test_edit_drop_evidence_and_bound_survivors(tmp_path: Path, case: str)
     )
     envelope = EditSourceEnvelope(
         route_id="primary",
+        edit_source_orientation="preserve_bytes",
         geometry=SourceGeometryBounds(min_side=4, max_side=64, max_pixels=4096, size_multiple=4),
         max_aspect_error=0.02,
         reference_family="flux2",

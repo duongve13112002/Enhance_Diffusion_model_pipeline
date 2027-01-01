@@ -298,6 +298,8 @@ editor:
   openai_images_routes:
     sdxl-images-edit:
       reference_manifest_required: false
+      edit_source_orientation: upright
+      reference_transfer: null
       reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -352,6 +354,8 @@ editor:
     # The contract is the one of configs/external-sglang-qwen-image-2-1.example.yaml.
     qwen-image-2.1-images-edit:
       reference_manifest_required: false
+      edit_source_orientation: upright
+      reference_transfer: null
       reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -424,6 +428,8 @@ editor:
     # profile never acknowledges a licence on the operator's behalf.
     flux2-klein-4b-images-edit:
       reference_manifest_required: false
+      edit_source_orientation: upright
+      reference_transfer: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -488,6 +494,7 @@ editor:
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
   gemini:
     reference_manifest_required: false
+    edit_source_orientation: preserve_bytes
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -499,12 +506,24 @@ editor:
     max_reference_images: 4
     max_image_bytes: 16777216
     max_total_image_bytes: 67108864
+    max_input_pixels: 16777216
+    reference_transfer:
+      max_edge_px: 2048
+      min_edge_px: 1
+      max_pixels: 4194304
+      max_transfer_bytes: 14680064
+      max_total_transfer_bytes: 14680064
+      max_original_bytes: 67108864
+      max_decode_pixels: 16777216
+      max_total_decode_pixels: 67108864
+      max_aspect_error: 0.02
     max_output_bytes: 16777216
     max_output_pixels: 4194304
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &sdxl_h200
     reference_manifest_required: false
+    edit_source_orientation: upright
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -635,6 +654,7 @@ editor:
       negative_prompt: null
       max_negative_prompt_characters: 1024
       reference_manifest_required: true
+      edit_source_orientation: upright
       backend: flux2_klein_native_mask
       allow_tf32: false
       weights_variant: null

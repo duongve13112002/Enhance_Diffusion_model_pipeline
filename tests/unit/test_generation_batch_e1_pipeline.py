@@ -380,6 +380,7 @@ async def test_edit_source_keeps_assigned_references_under_original_decode_bound
     corrector = StubCorrector()
     envelope = EditSourceEnvelope(
         route_id="primary",
+        edit_source_orientation="preserve_bytes",
         geometry=SourceGeometryBounds(min_side=4, max_side=64, max_pixels=64**2, size_multiple=4),
         max_aspect_error=0.02,
         reference_family="flux2",

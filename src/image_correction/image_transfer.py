@@ -364,6 +364,7 @@ def fit_decoded(
     *,
     encode: Callable[[Image.Image], bytes],
     edge_cap: int | None = None,
+    size_at_edge: Callable[[int], tuple[int, int] | None] | None = None,
 ) -> FittedImage:
     """Encode ``image`` under the bound, scaling it uniformly when it does not fit as is.
 
@@ -377,13 +378,17 @@ def fit_decoded(
     cap = settings.max_edge_px if edge_cap is None else min(settings.max_edge_px, edge_cap)
     bound = settings.max_transfer_bytes
     edge = min(long_edge, cap)
-    if long_edge <= cap:
+    if long_edge <= cap and (size_at_edge is None or size_at_edge(edge) == image.size):
         data = encode(image)
         if len(data) <= bound:
             return FittedImage(data, width, height)
         edge = min(edge - 1, math.floor(edge * math.sqrt(bound / len(data))))
     while edge >= settings.min_edge_px:
-        size = _scaled_size(width, height, edge, settings.max_aspect_error)
+        size = (
+            _scaled_size(width, height, edge, settings.max_aspect_error)
+            if size_at_edge is None
+            else size_at_edge(edge)
+        )
         if size is None:
             edge -= 1
             continue
@@ -409,6 +414,7 @@ def fit_encoded_image(
     settings: ImageTransferSettings,
     *,
     edge_cap: int | None = None,
+    size_at_edge: Callable[[int], tuple[int, int] | None] | None = None,
 ) -> TransferredImage:
     """Pass an upright encoded image through when it fits, else re-encode it as a PNG.
 
@@ -428,6 +434,7 @@ def fit_encoded_image(
                 orientation == 1
                 and len(data) <= settings.max_transfer_bytes
                 and max(original_size) <= cap
+                and (size_at_edge is None or size_at_edge(max(original_size)) == original_size)
             ):
                 return TransferredImage(
                     data,
@@ -479,6 +486,7 @@ def fit_encoded_image(
             settings,
             encode=lambda candidate: encode_png(candidate, icc_profile=icc_profile),
             edge_cap=edge_cap,
+            size_at_edge=size_at_edge,
         )
     finally:
         converted.close()

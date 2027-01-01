@@ -1,5 +1,11 @@
 # Implementation Notes
 
+## Editor media transport (1216, 1217, R-261, R-267)
+
+Transport keeps source orientation separate from canvas resizing and derives hosted
+reference transfers from the admitted originals. The disabled hosted OpenAI example
+demonstrates upright transfer. [Profile behavior and evidence](docs/note/T64-editor-media.md)
+
 ## Queue hand-over (decision 1228, R-055, R-219)
 
 Drain and close share the final dispatch commit fence. Upload permits follow body holders.

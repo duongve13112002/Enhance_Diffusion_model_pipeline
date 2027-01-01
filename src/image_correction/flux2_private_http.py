@@ -161,6 +161,8 @@ MEMORY_BUDGET_CHECK: Literal["enforced", "bypassed_diagnostic"] = "enforced"
 # Deterministic, test-owned reference derivations of the qualification source; they
 # carry no third-party content and exist only to exercise ordered reference transport.
 IMPLEMENTATION_FILES = (
+    "editor_reference_transfer.py",
+    "editor_source_media.py",
     "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",
@@ -1003,6 +1005,7 @@ def _client_config(
         reference_contract_version="0.2" if local.reference_evaluation_enabled else "0.1",
         reference_hard_limit=local.reference_hard_limit,
         max_total_reference_pixels=local.max_total_reference_pixels,
+        edit_source_orientation=local.edit_source_orientation,
     )
 
 

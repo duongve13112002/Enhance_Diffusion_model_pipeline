@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from functools import partial
 from typing import Final
 
 from .auto_reference_access import AutomaticReferenceImage
@@ -38,6 +37,8 @@ from .editor_contracts import (
     ReferenceSupport,
     reference_input_manifest,
 )
+from .editor_source_media import SourceOrientationRecord
+from .image_transfer import ImageTransferRecord
 from .openai_image_backend import (
     ImageCandidate,
     ImageCode,
@@ -235,6 +236,18 @@ class OpenAIImageEditor:
         if grant is None:
             reason = failure_code(ImageCode.FORBIDDEN)
             return failed_result(request, EditorResultStatus.FAILED, reason), prior_debits
+
+        def observe(
+            orientation: SourceOrientationRecord | None,
+            references: tuple[ImageTransferRecord, ...],
+        ) -> None:
+            observe_edit_dispatch(
+                request.references,
+                source_sha256=request.source.descriptor.sha256,
+                source_orientation=orientation,
+                reference_transfers=references,
+            )
+
         try:
             candidate = await self._backend.run(
                 ImageRequest(
@@ -252,11 +265,7 @@ class OpenAIImageEditor:
                     original_prompt=original_prompt,
                     generated_source=generated_source,
                     prior_debits=prior_debits,
-                    on_dispatch=partial(
-                        observe_edit_dispatch,
-                        request.references,
-                        source_sha256=request.source.descriptor.sha256,
-                    ),
+                    on_edit_media_dispatch=observe,
                 ),
                 timeout=timeout,
             )
@@ -304,6 +313,8 @@ def _completed(request: EditRequest, candidate: ImageCandidate) -> EditorResult:
             raw_candidate_sha256=digest,
             raw_candidate_byte_count=len(candidate.data),
             raw_candidate_retained=True,
+            source_orientation=evidence.source_orientation,
+            reference_transfers=evidence.reference_transfers,
             reference_inputs=reference_input_manifest(request) if manifest else (),
         ),
     )

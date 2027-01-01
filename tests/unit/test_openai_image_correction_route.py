@@ -132,6 +132,9 @@ def resolve(root: Path, raw: dict[str, Any]) -> Any:
 
 @pytest.mark.parametrize("transport", [SOFT, WHOLE])
 def test_openai_image_routes_from_settings(project_tmp: Path, transport: str) -> None:
+    from image_correction.config import load_runtime_settings
+    from image_correction.generation_pipeline_runtime import _edit_source_envelope
+
     resolved = resolve(project_tmp, payload(project_tmp, transport, max_retries=1))
     settings = resolved.settings
     assert settings.correction.candidate_policy.route_chain == (ROUTE,)
@@ -144,6 +147,14 @@ def test_openai_image_routes_from_settings(project_tmp: Path, transport: str) ->
     assert (capabilities.provider_id, capabilities.model_id) == ("openai", "gpt-image-2.6-flare")
     # The counted attempts come from this service, not from the unselected Gemini editor.
     assert candidate_settings_from_runtime(resolved).max_safe_transport_attempts == 2
+    root = Path(__file__).resolve().parents[2]
+    pipeline = load_runtime_settings("configs/dev.yaml", root).settings.generation_pipeline
+    generation_resolved = replace(
+        resolved, settings=settings.model_copy(update={"generation_pipeline": pipeline})
+    )
+    envelope = _edit_source_envelope(generation_resolved)
+    assert envelope is not None and settings.openai_image is not None
+    assert envelope.edit_source_orientation == settings.openai_image.edit_source_orientation
 
 
 def refusing(*path: str, value: Any) -> Callable[[dict[str, Any]], None]:

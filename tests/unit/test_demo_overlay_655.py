@@ -127,6 +127,30 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
 ) -> None:
     path = ROOT / f"configs/evaluation/{name}.example.yaml"
 
+    # Decisions 1216 and 1217 added only explicit editor transport declarations.
+    previous = path.read_bytes()
+    for declaration, count in (
+        (b"\n    edit_source_orientation: preserve_bytes\n", 2),
+        (b"\n      edit_source_orientation: preserve_bytes\n", 9),
+        (b"\n      reference_transfer: null\n", 6),
+        (
+            b"\n    max_input_pixels: 16777216\n"
+            b"    reference_transfer:\n"
+            b"      max_edge_px: 2048\n"
+            b"      min_edge_px: 1\n"
+            b"      max_pixels: 4194304\n"
+            b"      max_transfer_bytes: 14680064\n"
+            b"      max_total_transfer_bytes: 14680064\n"
+            b"      max_original_bytes: 67108864\n"
+            b"      max_decode_pixels: 16777216\n"
+            b"      max_total_decode_pixels: 67108864\n"
+            b"      max_aspect_error: 0.02\n",
+            1,
+        ),
+    ):
+        assert previous.count(declaration) == count
+        previous = previous.replace(declaration, b"\n")
+
     # c13le fix 1 (ruling S9, PM decision pending user review) deleted the route-A
     # ``repair_attempts: 0`` line, the newest change; re-add it exactly before the older reversals.
     # aud009 (decision 840) added the disabled ``mark_inventory`` lines, the newest change; before
@@ -149,7 +173,7 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(
     declared_generation = count_header + b"  generation: null\n"
     # 5933b0f2 added the required Claude wire budget line, newer still and independent.
     current = pre_optional_budget_base_profile_bytes(
-        pre_t22b_store_keys_profile_bytes(path.read_bytes(), knowledge=True, batch=True)
+        pre_t22b_store_keys_profile_bytes(previous, knowledge=True, batch=True)
     )
     assert current.count(declared_generation) == 1
     current = current.replace(declared_generation, count_header)

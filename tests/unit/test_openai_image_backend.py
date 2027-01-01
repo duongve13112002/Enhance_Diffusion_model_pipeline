@@ -519,6 +519,67 @@ def test_mask_byte_limit_comes_from_the_profile(
     assert refused(backend, ASK_MASK).code is ImageCode.INPUT_INVALID and not provider.requests
 
 
+@pytest.mark.parametrize("policy", ["preserve_bytes", "upright"])
+def test_masked_edit_uses_the_encoded_source_frame_before_debit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    exif = Image.Exif()
+    exif[274] = 6
+    source = picture(768, 1024, exif=exif)
+    provider = Provider(monkeypatch, reply(picture(1024, 768)))
+    backend = make(
+        tmp_path,
+        [grant(PROMPT, operation="mask_edit", images=(source, REFERENCE))],
+        edit_source_orientation=policy,
+        edit_canvas="source",
+    )
+    request = replace(ASK_MASK, source=source, mask=support(1024, 768, (0, 0, 512, 768)))
+    if policy == "preserve_bytes":
+        assert refused(backend, request).code == ImageCode.INPUT_INVALID
+        assert (provider.requests, spent(backend)) == ([], 0)
+        return
+    run(backend, request)
+    (body,) = provider.bodies
+    for url in (body["images"][0]["image_url"], body["mask"]["image_url"]):
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as sent:
+            assert sent.size == (1024, 768) and not sent.getexif()
+    assert body["size"] == "1024x768" and spent(backend) == 1
+
+
+@pytest.mark.parametrize("canvas", ["configured", "source"])
+@pytest.mark.parametrize("policy", ["preserve_bytes", "upright"])
+def test_unmasked_edit_checks_the_source_canvas_before_debit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, canvas: str, policy: str
+) -> None:
+    exif = Image.Exif()
+    exif[274] = 6
+    source = picture(768, 1024, exif=exif)
+    provider = Provider(monkeypatch, reply(picture(1024, 768)))
+    backend = make(
+        tmp_path,
+        [grant(PROMPT, operation="global_edit", images=(source,))],
+        edit_source_orientation=policy,
+        edit_canvas=canvas,
+        size="1024x768",
+    )
+    request = replace(ASK_GLOBAL, source=source)
+
+    if policy == "preserve_bytes":
+        assert refused(backend, request).code is ImageCode.INPUT_INVALID
+        assert (provider.requests, spent(backend)) == ([], 0)
+        return
+
+    candidate = run(backend, request)
+    (body,) = provider.bodies
+    assert body["size"] == "1024x768" and "mask" not in body
+    assert spent(backend) == 1
+    record = candidate.evidence.source_orientation
+    assert record is not None
+    assert record.original_sha256 == sha(source)
+    assert record.original_size == (768, 1024)
+    assert record.sent_size == record.displayed_size == (1024, 768)
+
+
 def linked(parent_id: str = "job-b") -> dict[str, Any]:
     source = {"role": "source", "sha256": None, "rights": "generated"}
     job = grant("edit it", "job-b", operation="global_edit", images=(SOURCE,))
@@ -690,6 +751,7 @@ def test_model_row_without_complexity_omits_it(
             {
                 "max_input_image_bytes": len(SOURCE),
                 "max_request_bytes": 2 * data_url_characters("image/png", len(SOURCE)) - 1,
+                "reference_transfer__min_edge_px": 1024,
             },
             ImageCode.INPUT_INVALID,
         ),
@@ -721,6 +783,28 @@ def test_reference_cap_comes_from_the_profile(
     ask = replace(ASK_EDIT, references=(REFERENCE, third))
     run(make(tmp_path, [job], max_reference_images=2), ask)
     assert len(provider.bodies[0]["images"]) == 3
+
+
+def test_hosted_edit_fits_the_ordered_original_grant_at_the_wire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wide = picture(1600, 800, colour=160)
+    tall = picture(800, 1600, colour=180)
+    job = grant(PROMPT, operation="reference_edit", images=(SOURCE, wide, tall))
+    provider = Provider(monkeypatch, reply())
+    backend = make(tmp_path, [job], max_reference_images=2, reference_transfer__max_edge_px=64)
+    swapped = refused(backend, replace(ASK_EDIT, references=(tall, wide)))
+    assert swapped.code is ImageCode.FORBIDDEN
+    assert (provider.requests, spent(backend)) == ([], 0)
+
+    result = run(backend, replace(ASK_EDIT, references=(wide, tall)))
+    parts = provider.bodies[0]["images"]
+    assert len(parts) == 3 and spent(backend) == 1
+    sent = [base64.b64decode(part["image_url"].split(",", 1)[1]) for part in parts[1:]]
+    records = result.evidence.reference_transfers
+    assert [item.original_sha256 for item in records] == [sha(wide), sha(tall)]
+    assert [item.transfer_sha256 for item in records] == list(map(sha, sent))
+    assert [(item.transfer_width, item.transfer_height) for item in records] == [(64, 32), (32, 64)]
 
 
 def test_source_canvas_follows_the_source_or_is_refused(
@@ -920,15 +1004,36 @@ def test_every_multi_scan_jpeg_counts_its_coefficients() -> None:
     assert module._may_have_more_scans(b"\xff\xd8junk", 3)
 
 
-def test_rotated_source_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("orientation_policy", ["preserve_bytes", "upright"])
+def test_editor_orientation_keeps_the_registered_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, orientation_policy: str
+) -> None:
     exif = Image.Exif()
     exif[274] = 6
     source = picture(kind="JPEG", exif=exif)
-    provider = Provider(monkeypatch)
+    provider = Provider(monkeypatch, reply())
     job = grant(PROMPT, operation="global_edit", images=(source,))
-    backend = make(tmp_path, [job], input_formats=["image/jpeg"])
-    assert refused(backend, replace(ASK_GLOBAL, source=source)).code is ImageCode.INPUT_INVALID
-    assert provider.requests == []
+    backend = make(
+        tmp_path,
+        [job],
+        input_formats=["image/jpeg", "image/png"],
+        edit_source_orientation=orientation_policy,
+    )
+    candidate = run(backend, replace(ASK_GLOBAL, source=source))
+    (sent,) = json.loads(provider.requests[0].content)["images"]
+    actual = base64.b64decode(sent["image_url"].split(",", 1)[1])
+    evidence = candidate.evidence.source_orientation
+    assert evidence is not None
+    assert (evidence.original_sha256, evidence.sent_sha256) == (sha(source), sha(actual))
+    assert evidence.original_size == evidence.sent_size == (1024, 1024)
+    if orientation_policy == "preserve_bytes":
+        assert actual == source
+        assert evidence.transform == "none"
+    else:
+        assert actual != source
+        assert evidence.transform == "exif_transpose_png"
+        with Image.open(io.BytesIO(actual)) as opened:
+            assert not opened.getexif()
 
 
 def test_timeouts_come_from_the_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,5 +1,12 @@
 # Gemini and Local Editor Adapters
 
+Edit masks and guides use the source's displayed coordinates. The selected editor binding
+can send the original source encoding or apply the EXIF transform losslessly before
+dispatch. This orientation step is independent of the configured edit-source long side.
+Hosted edit references keep their order and use the consent bound to their original
+bytes. The transport may fit each reference under its configured destination limits and
+records the original and sent identities. [Media transport and evidence](note/T64-editor-media.md)
+
 The correction pipeline applies a configured restoration step to raw editor candidates
 before judging the image it delivers. [Unchanged-pixel settings and evidence](note/T58-keep-unchanged.md)
 

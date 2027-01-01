@@ -28,6 +28,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import Recommendation, RequirementStatus
+from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.auto_reference_evidence import (
     AutoEditAssignment,
     AutoReferenceRecord,
@@ -1336,6 +1337,7 @@ class CorrectionPipeline:
         cancel_requested: Callable[[], bool] = lambda: False,
         size_multiple: int = 1,
         reference_cap: ReferenceCap | None = None,
+        reference_transfer_at_editor: bool = False,
         auto_reference_store: CorrectionJobStore | None = None,
         editor_placed: EditorPlacedVerification | None = None,
         optional_policy: OptionalCheckPolicy = BLOCK_OPTIONAL_CHECKS,
@@ -1388,6 +1390,7 @@ class CorrectionPipeline:
         self._keep_unchanged = keep_unchanged
         # Decision 55: the route's per-reference pixel cap, applied before transport.
         self._reference_cap = reference_cap
+        self._reference_transfer_at_editor = reference_transfer_at_editor
         self._source_geometry: SourceGeometryBounds | None = resolved_source_geometry
         # The route's source size multiple; a downscale rounds to it.
         self._size_multiple = (
@@ -1845,6 +1848,21 @@ class CorrectionPipeline:
         plan = work._edit_reference_plan
         references = None if plan is None else plan.references
         try:
+            if references is None and self._reference_transfer_at_editor:
+                # The provider adapter fits only after release authorizes this exact roster.
+                references = tuple(
+                    PlannedEditReference(
+                        reference_id=reference.reference_id,
+                        automatic=isinstance(reference.image, AutomaticReferenceImage),
+                        original_sha256=reference.image.descriptor.sha256,
+                        requirement_ids=reference.requirement_ids,
+                        sent_sha256=reference.image.descriptor.sha256,
+                        sent_width=reference.image.descriptor.size.width,
+                        sent_height=reference.image.descriptor.size.height,
+                        sent_byte_count=reference.image.descriptor.byte_count,
+                    )
+                    for reference in request.references
+                )
             required_ids = frozenset(
                 reference_id for edit in request.edits for reference_id in edit.reference_ids
             )
@@ -1852,7 +1870,11 @@ class CorrectionPipeline:
                 request.references, references, original=True, required_ids=required_ids
             )
             result: tuple[EditRequest, tuple[SentReferenceRecord, ...]] = (request, ())
-            if self._reference_cap is not None and request.references:
+            if (
+                self._reference_cap is not None
+                and request.references
+                and not self._reference_transfer_at_editor
+            ):
                 if matched is None:
                     result = self._use(work, cap_request_references, request, self._reference_cap)
                 else:

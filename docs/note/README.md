@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Editor media transport](T64-editor-media.md) covers orientation, pre-dispatch canvas checks and consented reference fitting. Use it when migrating editor profiles or reading dispatch evidence. Verification uses Windows CPU doubles.
+
 - [Durable job waiting](T59-queue-core.md) documents dispatch commits, upload ownership, result lookup and restart clocks for both services. Verification covers Windows CPU with synthetic inputs, including lock contention.
 
 - [T17 complete store reads](T17-store-pages.md) covers paging, digest compatibility, and the Windows picture cache's first-write race. Use it to qualify larger stores and migrate local profiles. Verification uses synthetic Windows CPU fixtures.

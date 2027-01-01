@@ -44,6 +44,7 @@ from image_correction.auto_reference_access import (
     is_release_refusal,
     release_to_transport,
     release_to_transport_async,
+    validate_transport_release,
     verify_material,
 )
 from image_correction.config import (
@@ -87,6 +88,17 @@ from image_correction.editor_contracts import (
     reference_input_manifest,
 )
 from image_correction.editor_failure import EDITOR_FAILURE_STATUS
+from image_correction.editor_reference_transfer import (
+    ConsentedReference,
+    EditorReferenceTransferSettings,
+    fit_editor_references,
+)
+from image_correction.editor_source_media import (
+    EditSourceOrientation,
+    EditSupportGeometryError,
+    SourceOrientationRecord,
+    prepare_editor_source,
+)
 from image_correction.flux_prompt_contract import FLUX_IMAGES_MODEL_VARIANTS
 from image_correction.image_generation import SERVER_ERROR_CODES
 from image_correction.image_headers import (
@@ -94,6 +106,7 @@ from image_correction.image_headers import (
     read_png_structure,
     validate_encoded_image_header,
 )
+from image_correction.image_transfer import ImageTransferRecord
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.local_editor import compile_sdxl_clip_instruction
 from image_correction.masking import MaskValidationError, validate_mask_png
@@ -131,6 +144,7 @@ from image_correction.reference_prompt_compiler import (
     compile_flux_reference_edit_instruction,
     compile_qwen_indexed_instruction,
 )
+from image_correction.resources import run_non_abandonable_thread
 from image_correction.wait_limits import bounded_wait
 
 OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
@@ -174,6 +188,10 @@ class _ResponseTooLargeError(ValueError):
     """Internal marker for a response that exceeded the configured byte budget."""
 
 
+class _MultipartAdmissionError(ValueError):
+    """The prepared wire media failed a local check before transport."""
+
+
 @dataclass(frozen=True, slots=True)
 class _PreparedEdit:
     """The validated multipart plan for one Images Edit request."""
@@ -183,6 +201,7 @@ class _PreparedEdit:
     extension_fields: Mapping[str, ExtensionValue]
     output_size: ImageSize
     prompt: str
+    source_orientation: SourceOrientationRecord
 
     def __repr__(self) -> str:
         return "_PreparedEdit(<redacted>)"
@@ -463,6 +482,8 @@ class OpenAIImagesEditConfig(BaseModel):
     )
 
     protocol: Literal["openai_images_edit"]
+    edit_source_orientation: EditSourceOrientation
+    reference_transfer: EditorReferenceTransferSettings | None
     reference_manifest_required: StrictBool
     protocol_revision: Literal["openai-3.13.0"]
     endpoint_route: Literal["/images/edits"]
@@ -552,6 +573,14 @@ class OpenAIImagesEditConfig(BaseModel):
                 raise ValueError(f"{name} is below its supported minimum {lower}")
         if self.max_total_input_bytes < self.max_input_image_bytes:
             raise ValueError("total input budget cannot be smaller than the per-image budget")
+        if (self.reference_transfer is not None) != (self.data_boundary == "third_party"):
+            raise ValueError("reference_transfer must be configured exactly for a hosted editor")
+        if self.reference_transfer is not None:
+            self.reference_transfer.check_destination(
+                image_bytes=self.max_input_image_bytes,
+                set_bytes=self.max_total_input_bytes,
+                pixels=self.max_input_pixels,
+            )
         if not math.isfinite(self.request_timeout_seconds) or self.request_timeout_seconds <= 0.0:
             raise ValueError("request_timeout_seconds must be finite and positive")
         # The profile's ``transport_retries``: the SDK's ``max_retries`` (decision 369).
@@ -1024,6 +1053,7 @@ class AsyncOpenAIImagesEditorAdapter:
             transport_task = admit_task(
                 self._invoke_transport(
                     request,
+                    prepared.source_orientation,
                     images=prepared.images,
                     prompt=prepared.prompt,
                     mask=prepared.mask,
@@ -1055,7 +1085,7 @@ class AsyncOpenAIImagesEditorAdapter:
                     "openai_images_timeout_ambiguous",
                 )
             try:
-                response = transport_task.result()
+                response, reference_transfers = transport_task.result()
             except asyncio.CancelledError:
                 raise
             except Exception as error:
@@ -1068,6 +1098,8 @@ class AsyncOpenAIImagesEditorAdapter:
                     request,
                     response,
                     output_size=output_size,
+                    source_orientation=prepared.source_orientation,
+                    reference_transfers=reference_transfers,
                 )
                 try:
                     return await response_future
@@ -1108,22 +1140,41 @@ class AsyncOpenAIImagesEditorAdapter:
         if self._active_requests == 0:
             self._idle.set()
 
-    async def _invoke_transport(self, request: EditRequest, **kwargs: Any) -> Any:
+    async def _invoke_transport(
+        self, request: EditRequest, source_orientation: SourceOrientationRecord, **kwargs: Any
+    ) -> tuple[Any, tuple[ImageTransferRecord, ...]]:
         # The complete keyword plan passes the release gate as one unit; the gate owns
         # the resolved containers and clears them after the invocation settles.
         if any(isinstance(part[1], ReferenceWireValue) for part in kwargs["images"]):
             kwargs["images"] = list(kwargs["images"])
 
-        async def invoke(wire: dict[str, Any]) -> Any:
+        async def invoke(wire: dict[str, Any]) -> tuple[Any, tuple[ImageTransferRecord, ...]]:
+            transfers: tuple[ImageTransferRecord, ...] = ()
+            if self._config.reference_transfer is not None and request.references:
+                wire, transfers = await run_non_abandonable_thread(
+                    _fit_multipart_references,
+                    self._config,
+                    self._prompt_token_counter,
+                    source_orientation.sent_size,
+                    request,
+                    wire,
+                )
+                validate_transport_release(lambda: _require_hosted_reference_plan(request))
             pending = self._transport.edit_image(**wire)
             try:
-                return await pending
+                return await pending, transfers
             finally:
                 observe_edit_dispatch(
-                    request.references, source_sha256=request.source.descriptor.sha256
+                    request.references,
+                    source_sha256=request.source.descriptor.sha256,
+                    source_orientation=source_orientation,
+                    reference_transfers=transfers,
                 )
 
-        return await release_to_transport_async(kwargs, invoke)
+        hosted_refs = self._config.reference_transfer is not None and bool(request.references)
+        return await release_to_transport_async(
+            kwargs, invoke, final_admission_in_callback=hosted_refs
+        )
 
     def _prepare_request(
         self,
@@ -1133,6 +1184,13 @@ class AsyncOpenAIImagesEditorAdapter:
         """Return the exact multipart plan, or one fixed rejection code before transport."""
 
         validate_edit_reference_plan(request.references, EDIT_REFERENCE_PLAN.get(), exact=True)
+        hosted_transfer = self._config.reference_transfer
+        if hosted_transfer is not None and request.references:
+            _require_hosted_reference_plan(request)
+            if sum(_input_byte_count(item.image) for item in request.references) > (
+                hosted_transfer.max_original_bytes
+            ):
+                return "openai_images_input_too_large"
         evidence = self._config.capability_evidence
         capabilities = request.capabilities
         contract = self._config.prompt_contract
@@ -1178,22 +1236,10 @@ class AsyncOpenAIImagesEditorAdapter:
             return "openai_images_visual_guide_unsupported"
         if len(request.references) > self._config.max_reference_images:
             return "openai_images_reference_limit_exceeded"
-        cap = self._config.reference_max_pixels
-        if cap is not None and any(
-            reference.image.descriptor.size.width * reference.image.descriptor.size.height > cap
-            for reference in request.references
-        ):
-            # The correction pipeline downscales references to the cap before transport.
-            return "openai_images_reference_too_large"
         if request.canvas.mode not in evidence.canvas_modes:
             return "openai_images_canvas_unsupported"
         if request.preservation_mode is not PreservationMode.SEMANTIC:
             return "openai_images_pixel_exact_unsupported"
-        source_size = request.source.descriptor.size
-        multiple = self._config.source_size_multiple
-        if source_size.width % multiple or source_size.height % multiple:
-            # A runtime may silently resize or crop other sizes; refuse instead.
-            return "openai_images_source_geometry_unsupported"
         extension_fields: dict[str, ExtensionValue] = {}
         if request.seed is not None:
             if "seed" not in self._config.extension_fields:
@@ -1222,41 +1268,45 @@ class AsyncOpenAIImagesEditorAdapter:
         prompt = instruction.text
         if len(prompt) > self._config.max_prompt_characters:
             return "openai_images_prompt_too_large"
-        if self._config.requires_prompt_token_guard:
-            counter = self._prompt_token_counter
-            if counter is None:
-                return "openai_images_prompt_tokenizer_setup_required"
-            sizes = [
-                (source_size.width, source_size.height),
-                *(
-                    (ref.image.descriptor.size.width, ref.image.descriptor.size.height)
-                    for ref in request.references
-                ),
-            ]
-            finding = counter.check_sent(
-                prompt,
-                sizes=sizes,
-                max_prompt_characters=self._config.max_prompt_characters,
-                envelope=SentEnvelope(
-                    max_side=self._config.max_input_pixels,
-                    max_pixels=self._config.max_input_pixels,
-                    max_reference_pixels=self._config.max_input_pixels
-                    * self._config.max_reference_images,
-                ),
+        if len(request.source.data) > self._config.max_input_image_bytes:
+            return "openai_images_input_too_large"
+        try:
+            source, orientation = prepare_editor_source(
+                request,
+                self._config.edit_source_orientation,
+                max_image_pixels=self._config.max_input_pixels,
             )
-            if finding is not None:
-                return ("openai_images_" if finding.namespaced else "") + finding.code
-
-        input_images: list[ImagePayload | AutomaticReferenceImage] = [request.source]
+        except EditSupportGeometryError:
+            return "openai_images_mask_geometry_invalid"
+        except (OSError, ValueError):
+            return "openai_images_input_invalid"
+        if any(side % self._config.source_size_multiple for side in orientation.sent_size):
+            return "openai_images_source_geometry_unsupported"
+        if hosted_transfer is None or not request.references:
+            sizes = tuple(
+                (ref.image.descriptor.size.width, ref.image.descriptor.size.height)
+                for ref in request.references
+            )
+            refusal = _sent_media_refusal(
+                self._config, self._prompt_token_counter, prompt, orientation.sent_size, sizes
+            )
+            if refusal is not None:
+                return refusal
+        input_images: list[ImagePayload | AutomaticReferenceImage] = [source]
         input_images.extend(reference.image for reference in request.references)
         if request.native_mask is not None:
             input_images.append(request.native_mask.image)
+        fixed_images = input_images
+        if hosted_transfer is not None:
+            fixed_images = [source]
+            if request.native_mask is not None:
+                fixed_images.append(request.native_mask.image)
         if any(
-            _input_byte_count(image) > self._config.max_input_image_bytes for image in input_images
+            _input_byte_count(image) > self._config.max_input_image_bytes for image in fixed_images
         ):
             return "openai_images_input_too_large"
         try:
-            for image in input_images:
+            for image in fixed_images:
                 descriptor = image.descriptor
                 if isinstance(image, AutomaticReferenceImage):
                     # The access layer verifies digest, size and header against the
@@ -1302,9 +1352,9 @@ class AsyncOpenAIImagesEditorAdapter:
             _multipart_file(image, order=index)
             for index, image in enumerate(input_images[: 1 + len(request.references)])
         )
-        total_bytes = sum(
-            _input_byte_count(image) for image in input_images[: 1 + len(request.references)]
-        )
+        total_bytes = len(source.data)
+        if hosted_transfer is None:
+            total_bytes += sum(_input_byte_count(item.image) for item in request.references)
         if multipart_mask is not None:
             total_bytes += len(multipart_mask[1])
         if total_bytes > self._config.max_total_input_bytes:
@@ -1315,6 +1365,7 @@ class AsyncOpenAIImagesEditorAdapter:
             extension_fields=MappingProxyType(extension_fields),
             output_size=output_size,
             prompt=prompt,
+            source_orientation=orientation,
         )
 
     def _output_size(self, request: EditRequest) -> ImageSize:
@@ -1334,6 +1385,8 @@ class AsyncOpenAIImagesEditorAdapter:
         response: Any,
         *,
         output_size: ImageSize,
+        source_orientation: SourceOrientationRecord,
+        reference_transfers: tuple[ImageTransferRecord, ...],
     ) -> EditorResult:
         _validate_response_byte_bound(response, self._config.max_response_bytes)
         data = _field(response, "data")
@@ -1414,17 +1467,23 @@ class AsyncOpenAIImagesEditorAdapter:
                     max_depth=MAX_STORED_JSON_DEPTH,
                 )
                 geometry = extension.geometry
-                sizes = (
-                    (request.source.descriptor.size.width, request.source.descriptor.size.height),
-                    *(
+                if reference_transfers:
+                    reference_sizes = tuple(
+                        (row.transfer_width, row.transfer_height) for row in reference_transfers
+                    )
+                    reference_hashes = tuple(row.transfer_sha256 for row in reference_transfers)
+                else:
+                    reference_sizes = tuple(
                         (r.image.descriptor.size.width, r.image.descriptor.size.height)
                         for r in request.references
-                    ),
-                )
+                    )
+                    reference_hashes = tuple(r.image.descriptor.sha256 for r in request.references)
+                # The project listener measures conditions after decoding EXIF. Its
+                # separate source hash still binds the exact bytes on the wire.
+                sizes = (source_orientation.displayed_size, *reference_sizes)
                 if (
-                    extension.source_sha256 != request.source.descriptor.sha256
-                    or extension.reference_sha256s
-                    != tuple(r.image.descriptor.sha256 for r in request.references)
+                    extension.source_sha256 != source_orientation.sent_sha256
+                    or extension.reference_sha256s != reference_hashes
                     or extension.raw_candidate_sha256 != digest
                     or extension.capability_id != request.capabilities.capability_id
                     or extension.provider_id != request.capabilities.provider_id
@@ -1463,6 +1522,8 @@ class AsyncOpenAIImagesEditorAdapter:
             raw_candidate_retained=True,
             qwen_geometry=geometry,
             source_sha256=request.source.descriptor.sha256 if geometry is not None else None,
+            source_orientation=source_orientation,
+            reference_transfers=reference_transfers,
             reference_inputs=(
                 reference_input_manifest(request)
                 if geometry or self._config.reference_manifest_required
@@ -1507,12 +1568,16 @@ class _OpenAIImagesValidationCore:
         response: Any,
         *,
         output_size: ImageSize,
+        source_orientation: SourceOrientationRecord,
+        reference_transfers: tuple[ImageTransferRecord, ...],
     ) -> EditorResult:
         return AsyncOpenAIImagesEditorAdapter._parse_response(
             cast(AsyncOpenAIImagesEditorAdapter, self),
             request,
             response,
             output_size=output_size,
+            source_orientation=source_orientation,
+            reference_transfers=reference_transfers,
         )
 
 
@@ -1625,21 +1690,43 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
                     "extension_fields": prepared.extension_fields,
                 }
 
-                def invoke(wire: dict[str, Any]) -> Any:
+                def invoke(wire: dict[str, Any]) -> tuple[Any, tuple[ImageTransferRecord, ...]]:
+                    transfers: tuple[ImageTransferRecord, ...] = ()
+                    if self._config.reference_transfer is not None and request.references:
+                        wire, transfers = _fit_multipart_references(
+                            self._config,
+                            self._prompt_token_counter,
+                            prepared.source_orientation.sent_size,
+                            request,
+                            wire,
+                        )
+                        _require_hosted_reference_plan(request)
+                        for item in request.references:
+                            if isinstance(item.image, AutomaticReferenceImage):
+                                verify_material(item.image)
                     try:
-                        return self._sync_transport.edit_image(**wire)
+                        return self._sync_transport.edit_image(**wire), transfers
                     finally:
                         observe_edit_dispatch(
-                            request.references, source_sha256=request.source.descriptor.sha256
+                            request.references,
+                            source_sha256=request.source.descriptor.sha256,
+                            source_orientation=prepared.source_orientation,
+                            reference_transfers=transfers,
                         )
 
-                response = release_to_transport(plan, invoke)
+                response, reference_transfers = release_to_transport(plan, invoke)
             except Exception as error:
                 if is_release_refusal(error):
                     raise
                 return _transport_failure(request, error)
             try:
-                return self._parse_response(request, response, output_size=output_size)
+                return self._parse_response(
+                    request,
+                    response,
+                    output_size=output_size,
+                    source_orientation=prepared.source_orientation,
+                    reference_transfers=reference_transfers,
+                )
             except _ResponseTooLargeError:
                 return _failed(
                     request,
@@ -1905,6 +1992,9 @@ def recordable_reason_codes(codes: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _transport_failure(request: EditRequest, error: Exception) -> EditorResult:
+    if isinstance(error, _MultipartAdmissionError):
+        reason = str(error)
+        return _failed(request, _rejection_status(reason), reason)
     if _is_timeout_error(error):
         return _failed(request, EditorResultStatus.TIMED_OUT, "openai_images_timeout_ambiguous")
     status_code = _http_status_code(error)
@@ -1970,6 +2060,108 @@ def _rejection_status(reason: str) -> EditorResultStatus:
 
 def _mask_filename() -> str:
     return "000-native-mask.png"
+
+
+def _require_hosted_reference_plan(request: EditRequest) -> None:
+    planned = EDIT_REFERENCE_PLAN.get()
+    if planned is None:
+        raise ValueError("hosted Images Edit requires ordered original reference consent")
+    validate_edit_reference_plan(request.references, planned, original=True, exact=True)
+
+
+def _fit_multipart_references(
+    config: OpenAIImagesEditConfig,
+    counter: PromptBudgetCounter | None,
+    source_size: tuple[int, int],
+    request: EditRequest,
+    wire: dict[str, Any],
+) -> tuple[dict[str, Any], tuple[ImageTransferRecord, ...]]:
+    transfer = config.reference_transfer
+    assert transfer is not None
+    source, *reference_files = wire["images"]
+    originals = []
+    for part, binding in zip(reference_files, request.references, strict=True):
+        image = binding.image
+        digest = (
+            image.blob.sha256
+            if isinstance(image, AutomaticReferenceImage)
+            else image.descriptor.sha256
+        )
+        originals.append(ConsentedReference(part[1], digest))
+    mask = wire["mask"]
+    raw_cap = config.max_raw_reference_pixels
+    if raw_cap is not None:
+        transfer = transfer.model_copy(
+            update={"max_decode_pixels": min(transfer.max_decode_pixels, raw_cap)}
+        )
+    cap = config.reference_max_pixels
+    try:
+        fitted = fit_editor_references(
+            originals,
+            transfer,
+            destination_image_bytes=config.max_input_image_bytes,
+            destination_set_bytes=config.max_total_input_bytes
+            - len(source[1])
+            - (0 if mask is None else len(mask[1])),
+            destination_pixels=cap or config.max_input_pixels,
+            destination_edge=config.reference_long_side,
+            destination_size_multiple=1 if cap is None else config.source_size_multiple,
+            destination_aspect_error=None if cap is None else config.reference_max_aspect_error,
+        )
+    except (OSError, ValueError):
+        raise _MultipartAdmissionError("openai_images_input_invalid") from None
+    refusal = _sent_media_refusal(
+        config,
+        counter,
+        wire["prompt"],
+        source_size,
+        tuple((item.width, item.height) for item in fitted),
+    )
+    if refusal is not None:
+        raise _MultipartAdmissionError(refusal)
+    references = [
+        (
+            name if media == item.media_type else name.rsplit(".", 1)[0] + ".png",
+            item.data,
+            item.media_type,
+        )
+        for (name, _data, media), item in zip(reference_files, fitted, strict=True)
+    ]
+    return {**wire, "images": (source, *references)}, tuple(item.record for item in fitted)
+
+
+def _sent_media_refusal(
+    config: OpenAIImagesEditConfig,
+    counter: PromptBudgetCounter | None,
+    prompt: str,
+    source_size: tuple[int, int],
+    reference_sizes: tuple[tuple[int, int], ...],
+) -> str | None:
+    cap, multiple = config.reference_max_pixels, config.source_size_multiple
+    if cap is not None:
+        if any(width * height > cap for width, height in reference_sizes):
+            return "openai_images_reference_too_large"
+        if any(width % multiple or height % multiple for width, height in reference_sizes) or (
+            config.reference_size_policy == "one_size" and len(set(reference_sizes)) > 1
+        ):
+            return "openai_images_reference_geometry_unsupported"
+    if not config.requires_prompt_token_guard:
+        return None
+    if counter is None:
+        return "openai_images_prompt_tokenizer_setup_required"
+    finding = counter.check_sent(
+        prompt,
+        sizes=[source_size, *reference_sizes],
+        max_prompt_characters=config.max_prompt_characters,
+        envelope=SentEnvelope(
+            max_side=config.max_input_pixels,
+            max_pixels=config.max_input_pixels,
+            max_reference_pixels=config.max_input_pixels * config.max_reference_images,
+        ),
+    )
+    return (
+        None if finding is None else ("openai_images_" if finding.namespaced else "") + finding.code
+    )
 
 
 def _multipart_file(
