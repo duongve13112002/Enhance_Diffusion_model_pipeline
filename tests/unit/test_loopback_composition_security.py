@@ -1563,6 +1563,8 @@ _EXTERNAL_EDITOR_FIELDS = frozenset(
         # Required keys with no source default (cd343b60, 8302df56): the binding states them.
         "reference_manifest_required",
         "concurrency_mode",
+        # Required for every local binding since decision 1216.
+        "edit_source_orientation",
     }
 )
 # Every outbound binding kind that a standalone test profile can carry. The retrieval

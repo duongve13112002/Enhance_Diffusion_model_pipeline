@@ -1164,6 +1164,7 @@ class AsyncOpenAIImagesEditorAdapter:
             try:
                 return await pending, transfers
             finally:
+                _clear_released_images(wire)
                 observe_edit_dispatch(
                     request.references,
                     source_sha256=request.source.descriptor.sha256,
@@ -1707,6 +1708,7 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
                     try:
                         return self._sync_transport.edit_image(**wire), transfers
                     finally:
+                        _clear_released_images(wire)
                         observe_edit_dispatch(
                             request.references,
                             source_sha256=request.source.descriptor.sha256,
@@ -2127,7 +2129,22 @@ def _fit_multipart_references(
         )
         for (name, _data, media), item in zip(reference_files, fitted, strict=True)
     ]
-    return {**wire, "images": (source, *references)}, tuple(item.record for item in fitted)
+    images = [source, *references]
+    return (
+        # A list marks a roster with automatic references, here as in the released plan.
+        {**wire, "images": images if isinstance(wire["images"], list) else tuple(images)},
+        tuple(item.record for item in fitted),
+    )
+
+
+def _clear_released_images(wire: dict[str, Any]) -> None:
+    """Empty an automatic roster once its invocation settles, the fitted copy included.
+
+    The release gate clears only the containers it resolved, and fitting builds new ones.
+    An explicit-input plan holds a tuple and keeps its lifetime, as in the gate.
+    """
+    if isinstance(wire["images"], list):
+        wire["images"].clear()
 
 
 def _sent_media_refusal(

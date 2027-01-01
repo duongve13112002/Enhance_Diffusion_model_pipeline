@@ -48,6 +48,7 @@ from image_correction.editor_contracts import (
     ImageMediaType,
     ImagePayload,
     ImageRole,
+    ImageSize,
     MaskTransport,
     RawCandidateProvenance,
 )
@@ -400,6 +401,8 @@ def _source_bound_request(capabilities):  # type: ignore[no-untyped-def]
                 update={
                     "sha256": hashlib.sha256(SOURCE).hexdigest(),
                     "byte_count": len(SOURCE),
+                    # The editor checks the decoded size of the bytes it sends (decision 1216).
+                    "size": ImageSize(width=8, height=8),
                 }
             ),
         }

@@ -126,6 +126,7 @@ def route_config(
     spec = RUNTIMES[runtime]
     encoding = mask_encoding or spec["mask_encoding"]
     native = encoding != "none"
+    hosted = spec["data_boundary"] == "third_party"
     references = spec["max_reference_images"]
     reference_support = "none" if references == 0 else ("single" if references == 1 else "multiple")
     flux_cap = (
@@ -203,6 +204,24 @@ def route_config(
     return OpenAIImagesEditConfig.model_validate(
         {
             "reference_manifest_required": False,
+            # Decisions 1216 and 1217: the values of each runtime's example profile. Only a
+            # hosted route scales references at the editor.
+            "edit_source_orientation": "preserve_bytes" if hosted else "upright",
+            "reference_transfer": (
+                {
+                    "max_edge_px": 1_000,
+                    "min_edge_px": 1,
+                    "max_pixels": 1_000_000,
+                    "max_transfer_bytes": 1_000_000,
+                    "max_total_transfer_bytes": 4_000_000,
+                    "max_original_bytes": 4_000_000,
+                    "max_decode_pixels": 1_000_000,
+                    "max_total_decode_pixels": 4_000_000,
+                    "max_aspect_error": 0.02,
+                }
+                if hosted
+                else None
+            ),
             "reference_long_side": None,
             "protocol": "openai_images_edit",
             "protocol_revision": "openai-3.13.0",

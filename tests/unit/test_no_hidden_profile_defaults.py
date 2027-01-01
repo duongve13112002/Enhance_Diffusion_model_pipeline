@@ -63,7 +63,8 @@ OVERRIDES: tuple[tuple[type[BaseModel], str, object], ...] = (
     (VisionSettings, "max_image_bytes", 20_971_520),
     (VisionSettings, "max_total_image_bytes", 33_554_432),
     (VisionSettings, "request_timeout_seconds", 301.0),
-    (GeminiEditorSettings, "max_image_bytes", 4_194_304),
+    # Decision 1217: not below reference_transfer.max_transfer_bytes (the profile's 14,680,064).
+    (GeminiEditorSettings, "max_image_bytes", 15_728_640),
     (GeminiEditorSettings, "max_total_image_bytes", 33_554_432),
     (GeminiEditorSettings, "request_timeout_seconds", 61.0),
     (GeminiEditorSettings, "max_concurrent_requests", 3),

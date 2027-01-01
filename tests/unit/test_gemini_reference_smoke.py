@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import PIL
 import pytest
@@ -54,7 +55,6 @@ from image_correction.gemini_call_ledger import (
 from image_correction.gemini_editor import (
     GeminiEditorAdapter,
     GeminiEditorPreflight,
-    _total_input_bytes,
     gemini_editor_capabilities_from_settings,
 )
 from image_correction.gemini_reference_smoke import (
@@ -144,6 +144,14 @@ def variant(
     payload = resolved.settings.model_dump(mode="python")
     mutate(payload)
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
+
+
+def one_byte_image_budget(payload: dict[str, Any]) -> None:
+    """No image fits; the transfer bounds stay within the budget (decision 1217)."""
+
+    gemini = payload["editor"]["gemini"]
+    gemini.update(max_image_bytes=1, max_total_image_bytes=1)
+    gemini["reference_transfer"].update(max_transfer_bytes=1, max_total_transfer_bytes=1)
 
 
 def one_attempt_profile(project_root: Path) -> ResolvedRuntimeSettings:
@@ -1380,11 +1388,7 @@ async def test_refused_request_preflight_leaves_the_allowance_usable(
     project_root: Path, project_tmp: Path
 ) -> None:
     resolved = reference_profile(project_root)
-    tiny = variant(
-        resolved,
-        project_root,
-        lambda p: p["editor"]["gemini"].update(max_image_bytes=1, max_total_image_bytes=1),
-    )
+    tiny = variant(resolved, project_root, one_byte_image_budget)
     interactions = PaletteFollowingDouble(interaction())
     factory = FakeClientFactory(interactions)
     with pytest.raises(GeminiReferenceError, match="preflight refused"):
@@ -2455,32 +2459,39 @@ async def test_created_probe_that_cannot_be_removed_is_cleaned_or_named_with_zer
 async def test_preflight_admits_every_scheduled_request_and_not_only_the_first(
     project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Reviewer N3 regression: only a later request exceeds `max_total_image_bytes`.
+    """Reviewer N3 regression: only a later request exceeds the configured original bytes.
 
-    The five requests differ in encoded size; on the reviewer's host (Pillow 12.3.0,
-    zlib-ng) the totals are 3812, 3813, 3812, 3812 and 3813 bytes, and the reviewer set
-    `max_image_bytes=1000` and `max_total_image_bytes=3812`. The budget is derived here
-    from the encoded matrix (equal to the reviewer's value on that host) so the premise
-    holds under another encoder build: the baseline is admitted and a later request is
-    not. A first-request-only preflight would reserve and dispatch the baseline.
+    The five requests differ in encoded size. Decision 1217 scales a roster that is over
+    `max_total_image_bytes`, so the input budget that still refuses references before
+    dispatch is `reference_transfer.max_original_bytes`. It is derived here from the
+    encoded matrix so the premise holds under another encoder build: the baseline is
+    admitted and a later request is not. A first-request-only preflight would reserve and
+    dispatch the baseline.
     """
 
     resolved = reference_profile(project_root)
     candidates = [TEST_NONCE, *(f"{index:032x}" for index in range(64))]
     for nonce in candidates:
-        totals = [_total_input_bytes(r) for r in build_reference_matrix(resolved, nonce)]
+        totals = [
+            sum(len(item.image.data) for item in r.references)
+            for r in build_reference_matrix(resolved, nonce)
+        ]
         if max(totals[1:]) > totals[0]:
             break
     else:
         pytest.fail("no candidate nonce gives a later request a larger encoded total")
     monkeypatch.setattr(module, "_fresh_nonce", lambda: nonce)
-    tight = variant(
-        resolved,
-        project_root,
-        lambda p: p["editor"]["gemini"].update(
-            max_image_bytes=1000, max_total_image_bytes=totals[0]
-        ),
-    )
+
+    def tighten(payload: dict[str, Any]) -> None:
+        gemini = payload["editor"]["gemini"]
+        gemini.update(max_image_bytes=1000)
+        gemini["reference_transfer"].update(
+            max_transfer_bytes=1000,
+            max_total_transfer_bytes=totals[0],
+            max_original_bytes=totals[0],
+        )
+
+    tight = variant(resolved, project_root, tighten)
     matrix = build_reference_matrix(tight, nonce)
     assert (
         max(
@@ -2819,11 +2830,7 @@ async def test_every_zero_cost_preflight_refusal_leaves_the_ledger_untouched(
     interactions = PaletteFollowingDouble(interaction())
     factory: Callable[..., object] = FakeClientFactory(interactions)
     if kind == "request":
-        run_settings = variant(
-            resolved,
-            project_root,
-            lambda p: p["editor"]["gemini"].update(max_image_bytes=1, max_total_image_bytes=1),
-        )
+        run_settings = variant(resolved, project_root, one_byte_image_budget)
     elif kind == "codec":
         monkeypatch.setattr(module.features, "version", failing_version("runtime"))
     elif kind in {"implementation", "configuration"}:

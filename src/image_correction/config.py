@@ -2678,16 +2678,6 @@ class GeminiEditorSettings(FrozenConfigModel):
     edit_source_orientation: EditSourceOrientation
     max_input_pixels: StrictInt = Field(ge=1)
     reference_transfer: EditorReferenceTransferSettings
-
-    @model_validator(mode="after")
-    def validate_reference_transfer_destination(self) -> GeminiEditorSettings:
-        self.reference_transfer.check_destination(
-            image_bytes=self.max_image_bytes,
-            set_bytes=min(self.max_total_image_bytes, GEMINI_INLINE_REQUEST_BYTE_LIMIT // 4 * 3),
-            pixels=self.max_input_pixels,
-        )
-        return self
-
     enabled: StrictBool
     reference_manifest_required: StrictBool
     # Valid iff in ``gemini.approved_models`` AND reviewed as an image model (checked on the
@@ -2748,6 +2738,16 @@ class GeminiEditorSettings(FrozenConfigModel):
             raise ValueError(
                 "Gemini editor max_calls_per_run cannot cover one call with its transport_retries"
             )
+        return self
+
+    # Defined last: an incoherent image budget is named before the transfer bounds derived from it.
+    @model_validator(mode="after")
+    def validate_reference_transfer_destination(self) -> GeminiEditorSettings:
+        self.reference_transfer.check_destination(
+            image_bytes=self.max_image_bytes,
+            set_bytes=min(self.max_total_image_bytes, GEMINI_INLINE_REQUEST_BYTE_LIMIT // 4 * 3),
+            pixels=self.max_input_pixels,
+        )
         return self
 
 
@@ -4206,19 +4206,6 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
 
     edit_source_orientation: EditSourceOrientation
     reference_transfer: EditorReferenceTransferSettings | None
-
-    @model_validator(mode="after")
-    def validate_reference_transfer_destination(self) -> OpenAIImagesEditorSettings:
-        if (self.reference_transfer is not None) != (self.data_boundary == "third_party"):
-            raise ValueError("reference_transfer must be configured exactly for a hosted editor")
-        if self.reference_transfer is not None:
-            self.reference_transfer.check_destination(
-                image_bytes=self.max_input_image_bytes,
-                set_bytes=self.max_total_input_bytes,
-                pixels=self.max_input_pixels,
-            )
-        return self
-
     reference_manifest_required: StrictBool
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]
@@ -4519,6 +4506,19 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "a production-qualified Images Edit route needs a full 40-hex runtime commit"
+            )
+        return self
+
+    # Defined last: an incoherent image budget is named before the transfer bounds derived from it.
+    @model_validator(mode="after")
+    def validate_reference_transfer_destination(self) -> OpenAIImagesEditorSettings:
+        if (self.reference_transfer is not None) != (self.data_boundary == "third_party"):
+            raise ValueError("reference_transfer must be configured exactly for a hosted editor")
+        if self.reference_transfer is not None:
+            self.reference_transfer.check_destination(
+                image_bytes=self.max_input_image_bytes,
+                set_bytes=self.max_total_input_bytes,
+                pixels=self.max_input_pixels,
             )
         return self
 

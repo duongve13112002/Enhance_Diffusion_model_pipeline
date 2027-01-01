@@ -22,6 +22,7 @@ from test_openai_images_correction_route import (
     ROUTE,
     Registry,
     Runtime,
+    hosted_reference_transfer,
     profile_payload,
     resolved_for,
 )
@@ -123,7 +124,9 @@ def test_self_hosted_route_needs_no_cloud_policy_and_third_party_does() -> None:
     payload = profile_payload()
     assert payload["policy"]["allow_cloud"] is False
     assert RuntimeSettings.model_validate(payload).editor.openai_images is not None
-    payload["editor"]["openai_images"]["data_boundary"] = "third_party"
+    images = payload["editor"]["openai_images"]
+    images["data_boundary"] = "third_party"
+    images["reference_transfer"] = hosted_reference_transfer(images)
     with pytest.raises(ValidationError, match="requires cloud policy approval"):
         RuntimeSettings.model_validate(payload)
     payload["policy"]["allow_cloud"] = True

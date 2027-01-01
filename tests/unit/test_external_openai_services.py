@@ -98,6 +98,9 @@ def evidence_payload(**overrides: Any) -> dict[str, Any]:
 def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
     values: dict[str, Any] = {
         "reference_manifest_required": False,
+        # Required keys of decisions 1216 and 1217: the source encoding is admitted as sent.
+        "edit_source_orientation": "preserve_bytes",
+        "reference_transfer": None,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
         "endpoint_route": "/images/edits",
@@ -142,6 +145,19 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
         "reference_max_aspect_error": 0.02,
     }
     values.update(overrides)
+    if values["data_boundary"] == "third_party" and "reference_transfer" not in overrides:
+        # Decision 1217: a hosted binding declares its bounds, a self-hosted one declares null.
+        values["reference_transfer"] = {
+            "max_edge_px": 32,
+            "min_edge_px": 1,
+            "max_pixels": 1_000,
+            "max_transfer_bytes": 1_024,
+            "max_total_transfer_bytes": 2_048,
+            "max_original_bytes": 10_000,
+            "max_decode_pixels": 10_000,
+            "max_total_decode_pixels": 20_000,
+            "max_aspect_error": 0.02,
+        }
     if "reference_size_policy" not in overrides and values["reference_max_pixels"] is not None:
         # Decision 447: the policy exists exactly with the cap.
         values["reference_size_policy"] = "one_size"
@@ -438,6 +454,9 @@ def test_openai_images_route_fields_are_required_without_defaults() -> None:
         # Required since cd343b60: an omitted key is refused, never defaulted.
         "reference_manifest_required",
         "reference_long_side",
+        # Required since decisions 1216 and 1217.
+        "edit_source_orientation",
+        "reference_transfer",
     ):
         values = image_settings().model_dump(mode="python")
         del values[name]

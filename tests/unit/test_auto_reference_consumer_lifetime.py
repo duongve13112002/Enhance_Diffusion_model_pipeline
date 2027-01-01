@@ -25,6 +25,7 @@ from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_editor import _input_blocks
 from image_correction.openai_images_editor import OpenAIImagesEditorAdapter
 from image_correction.qwen_client import AsyncQwenClient, QwenClient, _build_inline_messages
+from image_correction.reference_dispatch import EDIT_REFERENCE_PLAN, PlannedEditReference
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.visual_composition import QwenVisualVerifierTransport
 from image_correction.visual_verifier import VisualVerifierCall, _attachment
@@ -418,6 +419,80 @@ def test_qwen_transport_is_the_only_plain_encoding_lifetime(tmp_path, caplog, mo
             prepared.use.dispatch(consume)
     assert sent == [True]
     assert retained == [[]]
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize("fails", [False, True])
+def test_hosted_images_adapter_clears_the_fitted_automatic_roster(tmp_path, sync, fails):
+    """Decision 1217 fits a released roster into new containers; the copy must not outlive it."""
+    stored, _, prepared = prepared_at(tmp_path)
+    image = first_image(prepared)
+    request = with_reference(images.edit_request(), image)
+    settings = images.config(
+        capability_evidence=images.evidence(data_boundary="third_party"),
+        request_timeout_seconds=WAIT,
+    )
+    assert settings.reference_transfer is not None
+    descriptor = image.descriptor
+    row = PlannedEditReference(
+        reference_id=request.references[0].reference_id,
+        automatic=True,
+        original_sha256=image.blob.sha256,
+        requirement_ids=(),
+        sent_sha256=descriptor.sha256,
+        sent_width=descriptor.size.width,
+        sent_height=descriptor.size.height,
+        sent_byte_count=descriptor.byte_count,
+    )
+    observed = []
+
+    def observe(kwargs):
+        observed.append(kwargs["images"][1][1] == stored.built.blobs[image.blob.sha256])
+
+    class AsyncTransport(images.FakeTransport):
+        async def edit_image(self, **kwargs):
+            observe(kwargs)
+            return await super().edit_image(**kwargs)
+
+    class SyncTransport(images.FakeSyncTransport):
+        def edit_image(self, **kwargs):
+            observe(kwargs)
+            return super().edit_image(**kwargs)
+
+    failure = RuntimeError("labelled transport failure") if fails else None
+    instruction = images.route_instruction(request, settings)
+    token = EDIT_REFERENCE_PLAN.set((row,))
+    try:
+        if sync:
+            transport = SyncTransport(failure=failure)
+            adapter = OpenAIImagesEditorAdapter(
+                settings,
+                lambda: images.SECRET,
+                transport=transport,
+                prompt_token_counter=images.counter_for(settings),
+            )
+            try:
+                result = prepared.use.dispatch(lambda: adapter.edit(request, instruction))
+            finally:
+                adapter.close()
+        else:
+            transport = AsyncTransport(failure=failure)
+            adapter = images.adapter(transport, settings=settings)
+
+            async def consume():
+                try:
+                    return await adapter.edit(request, instruction)
+                finally:
+                    await adapter.close()
+
+            result = prepared.use.dispatch(lambda: asyncio.run(consume()))
+    finally:
+        EDIT_REFERENCE_PLAN.reset(token)
+    assert observed == [True], result.reason_codes
+    assert result.status is (
+        images.EditorResultStatus.FAILED if fails else images.EditorResultStatus.COMPLETED
+    ), result.reason_codes
+    assert transport.calls[0]["images"] == []
 
 
 @pytest.mark.parametrize("outcome", ["success", "error", "cancel"])

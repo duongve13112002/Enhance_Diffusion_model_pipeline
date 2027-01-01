@@ -881,12 +881,15 @@ def test_typed_shapes_equal_the_services_own_dataclasses_and_snapshots(tmp_path:
         timing=EditorBatchTiming(queue_seconds=(1.0,), lease_wait_seconds=0.0, worker=None),
     )
     document = json.loads(_real_info_bytes(batch=batch))
-    assert set(document) == driver._INFO_REQUIRED_KEYS
+    # ``edit_source_orientation`` (decision 1216) is served at the top level. The driver keeps it
+    # optional, so the evidence of an older service still reads.
+    assert "edit_source_orientation" in driver._INFO_OPTIONAL_KEYS
+    assert set(document) == driver._INFO_REQUIRED_KEYS | {"edit_source_orientation"}
     # ``warm`` (decision 320, feecc8b9) is served under lifecycle residency, not capacity:
-    # ``editor_capacity_wire`` drops it on purpose.
+    # ``editor_capacity_wire`` drops it and ``edit_source_orientation`` on purpose.
     assert set(driver._INFO_CAPACITY_SPEC) == {
-        item.name for item in dataclasses.fields(EditorServiceConfig) if item.name != "warm"
-    }
+        item.name for item in dataclasses.fields(EditorServiceConfig)
+    } - {"warm", "edit_source_orientation"}
     assert set(driver._INFO_CONCURRENCY_SPEC) == {
         item.name for item in dataclasses.fields(ConcurrencySnapshot)
     }

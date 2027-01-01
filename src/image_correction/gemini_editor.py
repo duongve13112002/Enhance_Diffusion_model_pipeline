@@ -605,6 +605,7 @@ class GeminiEditorAdapter(GeminiEditorPreflight):
                                 async with asyncio.timeout(bounded_wait(remaining)):
                                     return await call(blocks)
                             finally:
+                                _clear_released_blocks(blocks, request)
                                 observe_edit_dispatch(
                                     request.references,
                                     source_sha256=request.source.descriptor.sha256,
@@ -921,6 +922,18 @@ def _fit_reference_blocks(
     if _inline_request_size(settings, wire) > GEMINI_INLINE_REQUEST_BYTE_LIMIT:
         raise ValueError("Gemini media exceeds the inline request bound")
     return wire, tuple(item.record for item in fitted)
+
+
+def _clear_released_blocks(blocks: list[dict[str, Any]], request: EditRequest) -> None:
+    """Empty the fitted copy of an automatic roster once its invocation settles.
+
+    The release gate clears only the containers it resolved, and fitting builds new ones.
+    An explicit-input plan keeps its identity and lifetime, as in the gate.
+    """
+    if any(isinstance(item.image, AutomaticReferenceImage) for item in request.references):
+        for block in blocks:
+            block.clear()
+        blocks.clear()
 
 
 def _input_byte_count(image: ImagePayload | AutomaticReferenceImage) -> int:

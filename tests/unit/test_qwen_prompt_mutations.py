@@ -49,10 +49,13 @@ MUTATIONS = (
     (
         "client_predispatch",
         "openai_images_editor.py",
-        "if self._config.requires_prompt_token_guard:",
+        "    if not config.requires_prompt_token_guard:\n        return None\n",
         (
-            "if self._config.requires_prompt_token_guard and "
-            'self._config.model_variant != "qwen-image-2.1":'
+            "    if (\n"
+            "        not config.requires_prompt_token_guard\n"
+            '        or config.model_variant == "qwen-image-2.1"\n'
+            "    ):\n"
+            "        return None\n"
         ),
         "test_final_client_preflight_refuses_before_provider",
     ),

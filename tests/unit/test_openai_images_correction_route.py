@@ -624,6 +624,22 @@ def profile_payload() -> dict[str, Any]:
     return payload
 
 
+def hosted_reference_transfer(images: dict[str, Any]) -> dict[str, Any]:
+    """The transfer bounds a hosted binding must declare (decision 1217), at its own limits."""
+
+    return {
+        "max_edge_px": 2048,
+        "min_edge_px": 1,
+        "max_pixels": images["max_input_pixels"],
+        "max_transfer_bytes": images["max_input_image_bytes"],
+        "max_total_transfer_bytes": images["max_total_input_bytes"],
+        "max_original_bytes": images["max_total_input_bytes"],
+        "max_decode_pixels": 16_777_216,
+        "max_total_decode_pixels": 67_108_864,
+        "max_aspect_error": 0.02,
+    }
+
+
 def evidence_document(
     base_url: str,
     *,
@@ -762,6 +778,8 @@ def resolved_for(
     images["capability_evidence_sha256"] = hashlib.sha256(encoded).hexdigest()
     images["request_timeout_seconds"] = request_timeout_seconds
     images["data_boundary"] = data_boundary
+    if data_boundary == "third_party":
+        images["reference_transfer"] = hosted_reference_transfer(images)
     images["source_size_multiple"] = source_size_multiple
     images["production_qualification"] = "live_endpoint" if production_qualified else "none"
     images["model_variant"] = model_variant

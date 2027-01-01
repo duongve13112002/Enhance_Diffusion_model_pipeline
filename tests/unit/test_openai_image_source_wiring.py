@@ -7,6 +7,7 @@ envelope, the generation pipeline and the request builder are the real ones. No 
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -208,7 +209,8 @@ async def test_a_source_is_resized_only_by_the_users_own_setting(
     ("transport", "changes", "failure"),
     [
         (SOFT, {}, None),
-        (SOFT, {"max_input_pixels": 48 * 24}, "edit_mandatory_reference_unusable"),
+        # Decision 1217: the plan keeps the consented bytes and the editor scales them to its cap.
+        (SOFT, {"max_input_pixels": 48 * 24}, None),
         (SOFT, {"max_reference_images": 0}, "edit_reference_envelope_exceeded"),
     ],
     ids=["sent-as-uploaded", "over-the-cap", "no-slot"],
@@ -231,6 +233,19 @@ async def test_a_user_reference_is_sent_as_it_is_or_refused(
     assert plan is not None
     # A grant names the exact bytes, so nothing else may be sent.
     assert [item.sent_sha256 for item in plan.references] == [sha(USER)]
+    assert job.record["edit_reference_send"]["transport_stage"] == "authorized_editor"
+
+
+@pytest.mark.asyncio
+async def test_a_user_reference_over_the_correction_host_bound_is_refused(
+    project_tmp: Path, tmp_path: Path
+) -> None:
+    """Scaling at the editor does not lift the decode bound of the correction host."""
+    envelope = replace(wired(project_tmp, **own_size()), host_max_image_pixels=48 * 24)
+    job, _, corrector = await edited(tmp_path, envelope, USER)
+    assert job.state is GenerationJobState.FAILED
+    assert job.record["failure"] == "user_references_invalid"
+    assert corrector.calls == []
 
 
 @pytest.mark.asyncio

@@ -96,6 +96,19 @@ def test_gemini_editor_output_resolution_validated_against_model() -> None:
 def test_the_adapters_refuse_a_model_of_the_wrong_kind_or_size() -> None:
     editor = {
         "reference_manifest_required": False,
+        "edit_source_orientation": "preserve_bytes",
+        "reference_transfer": {
+            "max_edge_px": 32,
+            "min_edge_px": 1,
+            "max_pixels": 1024,
+            "max_transfer_bytes": 1024,
+            "max_total_transfer_bytes": 4096,
+            "max_original_bytes": 4096,
+            "max_decode_pixels": 1024,
+            "max_total_decode_pixels": 4096,
+            "max_aspect_error": 0.02,
+        },
+        "max_input_pixels": 1024,
         "model_id": IMAGE_MODEL,
         "secret_path": ".secrets/gemini.api-key",
         "thinking_level": "minimal",
