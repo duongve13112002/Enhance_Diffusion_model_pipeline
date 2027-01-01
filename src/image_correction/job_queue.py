@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import shutil
-import sqlite3
 import stat
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator
 from contextlib import (
@@ -285,8 +284,9 @@ _ONE_ROW = 1
 _DISK_FULL = frozenset((errno.ENOSPC, errno.EDQUOT))
 _SQLITE_FULL = 13  # SQLite primary result code, shared by the two store drivers.
 _SQLITE_PRIMARY_MASK = 0xFF
-# Protocol-bound: SQLite primary result codes are shared by both drivers.
-_SQLITE_LOCK_ERRORS = frozenset((sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED))
+# Protocol-bound: SQLITE_BUSY (5) and SQLITE_LOCKED (6), primary result codes shared by both
+# drivers. Named here because only `sqlite_driver` may import a driver module.
+_SQLITE_LOCK_ERRORS = frozenset((5, 6))
 _INPUT_UNREADABLE = "queue_input_unreadable"
 _INPUT_READ_EXPIRED = "queue_input_read_expired"
 

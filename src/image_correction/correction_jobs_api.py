@@ -9,7 +9,6 @@ import json
 import logging
 import math
 import re
-import sqlite3
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager, suppress
@@ -56,6 +55,7 @@ from image_correction.correction_jobs import (
     AutoReferenceRevokedError,
     CorrectionArtifactKind,
     CorrectionJobConflictError,
+    CorrectionJobDriverError,
     CorrectionJobIntegrityError,
     CorrectionJobLimitError,
     CorrectionJobState,
@@ -660,7 +660,7 @@ class DurableCorrectionDispatcher:
                     config_sha256=self._runtime.config_sha256,
                     parts=prepared.queue_parts(key),
                 )
-            except (OSError, QueueError, sqlite3.Error) as error:
+            except (OSError, QueueError, CorrectionJobDriverError) as error:
                 raise self._refusal(error, began) from error
         if (receipt.job_id, receipt.request_sha256) != (job_id, prepared.request_sha256):
             raise CorrectionJobConflictError("idempotency key was used for another request")

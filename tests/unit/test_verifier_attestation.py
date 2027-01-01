@@ -311,7 +311,6 @@ def test_the_loader_refuses_an_unnamed_generation_backend(provider: str) -> None
 
 
 def _count_case() -> tuple[Any, Any, Any, Any, Any, str]:
-    from image_correction.generation_count_reader import CLAUDE_RUNTIME_REVISION
     from image_correction.language_fields import CountReading
     from image_correction.observation_verify import GEN_SCOPED_REVISION
     from tests.unit.generation_acceptance_doubles import (
@@ -339,12 +338,14 @@ def _count_case() -> tuple[Any, Any, Any, Any, Any, str]:
     count_ids = [item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT]
     assert count_ids
     row = next(item for item in report.payload.checks if item.requirement_id == count_ids[0])
-    # The generation qualification admits only the scoped revision on the measured runtime.
-    # Without these two, every "never attests" case would pass for the wrong reason.
+    # The generation qualification admits only the scoped revision on the measured runtime;
+    # every gate of this file is the embedded `vlm` route, whose reports carry no cloud
+    # runtime revision. Without these two, every "never attests" case would pass for the
+    # wrong reason.
     measured = report.provenance.model_copy(
         update={
             "prompt_revision": GEN_SCOPED_REVISION,
-            "verifier_runtime_revision": CLAUDE_RUNTIME_REVISION,
+            "verifier_runtime_revision": None,
         }
     )
     report = report.model_copy(update={"provenance": measured})
