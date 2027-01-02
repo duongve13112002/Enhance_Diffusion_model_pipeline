@@ -138,7 +138,8 @@ class OpenAIImageCorrectionRouteExecutor(GeminiCorrectionRouteExecutor):
 
         def opted_in() -> bool:
             """The job's own live permission. The backend asks before it reads an image, before
-            the debit, inside the debit and between the debit and the send, so each answer loads and admits afresh."""
+            the debit, inside the debit and between the debit and the send, so each answer
+            loads and admits afresh."""
 
             try:
                 prepare()
