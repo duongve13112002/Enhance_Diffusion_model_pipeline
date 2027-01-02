@@ -725,8 +725,8 @@ def test_the_normal_route_sends_one_consented_call(
     (result,) = seen
     assert result.status is EditorResultStatus.COMPLETED, result.reason_codes
     assert (len(provider.requests), spent(backend)) == (1, 1)
-    # Before the images are read, before the debit and inside the debit.
-    assert registry.admitted == 3 and not registry.open
+    # Before the images are read, before the debit, inside the debit and between it and the send.
+    assert registry.admitted == 4 and not registry.open
     assert executor._calls == {}
 
 

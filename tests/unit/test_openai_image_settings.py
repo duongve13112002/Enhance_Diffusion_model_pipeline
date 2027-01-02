@@ -196,6 +196,14 @@ def test_memory_budget_holds_the_decoded_inputs_of_every_request_in_flight() -> 
     assert settings.admits_inputs(share) and not settings.admits_inputs(share + 1)
 
 
+def test_candidate_concurrency_stays_inside_the_requests_in_flight() -> None:
+    assert OpenAIImageSettings.model_validate(EXAMPLE).candidate_concurrency == 1
+    fitted = block(max_in_flight=2, candidate_concurrency=2)
+    assert OpenAIImageSettings.model_validate(fitted).candidate_concurrency == 2
+    with pytest.raises(ValidationError, match="candidate_concurrency exceeds max_in_flight"):
+        OpenAIImageSettings.model_validate(block(max_in_flight=1, candidate_concurrency=2))
+
+
 @pytest.mark.parametrize("key", KEYS)
 def test_openai_image_setting_missing_is_refused(key: str) -> None:
     raw = block()
@@ -278,6 +286,8 @@ INVALID: dict[str, list[Any]] = {
     "credential_fragment_min_chars": [0, -1, "8", None],
     "max_in_flight": [0, 100],
     "max_queue": [-1, 100],
+    # 3 is above the ``max_in_flight`` of the example.
+    "candidate_concurrency": [0, -1, 3, 1.5, "1", True, None],
     "host_memory_budget_bytes": [0, 1048576],
     "artifact_dir": ["configs/x", "../x", "runs", "C:/x"],
     "window": [None],

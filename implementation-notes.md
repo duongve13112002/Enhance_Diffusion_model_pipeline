@@ -1,5 +1,23 @@
 # Implementation Notes
 
+## OpenAI image candidates reserved as one batch (T64 G12, decisions 1210, 1214, R-261, R-267)
+
+The candidates of one job are reserved together before the first send, then sent with at most `openai_image.candidate_concurrency` at once (1 in the committed example). Offline evidence only, 0 live calls. [Ledger states, limits, sources](docs/note/T64-openai-candidate-batch.md)
+
+Choices of the implementer:
+
+1. Unused places become `cancelled` rows, which the shared window store already leaves out of the used count. The ledger layout number is 2 and the layout is forward-only: older code refuses such a ledger with a typed error and loses no debit.
+2. A retry with no free place takes the last unsent candidate of its own job. Refusing it would have delivered fewer pictures than the serial code.
+3. The reservation reaches the debit through a context variable, like `last_check`, so the backend and the editor path are unchanged.
+4. The evidence of each candidate now names its `slot`.
+
+Accepted residuals:
+
+1. A process that dies, or a release that finds the ledger busy, leaves unused places charged. At most the job's unsent candidates are lost, and nothing is overspent.
+2. An older copy of the ledger restored together with its witness brings back the older count (same before this change), and an upgrade while another handle runs a job leaves that job's unsent places charged: stop every process and back up before upgrading.
+3. After a failure, a sibling that waits for its retry time is refused only when that wait ends, at most `max_retry_after_seconds` later.
+4. Live profiles need the new key and a manifest that approves the new profile digest.
+
 ## Edit planning on OpenAI and Claude (T64 slice B, decision 1214, R-261, R-267)
 
 The edit catalogue and reference judgement roles use explicit edit grants. The

@@ -795,7 +795,8 @@ Paid, third-party cloud work (decisions 1158-1160, 1164), off wherever the block
 | `credential_fragment_min_chars` | A reply holding this many consecutive characters of the key is never kept. A smaller number also refuses more clean replies, which stay paid. |
 | `deadline_seconds`, `connect_timeout_seconds`, `request_timeout_seconds`, `max_retries`, `retry_delay_seconds`, `max_retry_after_seconds` | Time and retries. Each retry is a debit. The smoke refuses anything but `max_retries: 0`. |
 | `max_in_flight`, `max_queue` | Shared by the generator and the editor of a process. |
-| `window.*`, `ledger.*`, `artifact_dir` | The authorizing decision, call caps, pinned job manifest and durable ledger. An opened window refuses another manifest. |
+| `candidate_concurrency` | Candidates of one generation job sent at once: an integer from 1 to `max_in_flight`, `1` in the example (one after another). The places of all candidates are reserved first, and a job that does not fit `window.max_calls_per_job` and `window.max_calls` is refused as a whole. Changing it changes the profile digest that the job manifest must approve. [Details](../docs/note/T64-openai-candidate-batch.md) |
+| `window.*`, `ledger.*`, `artifact_dir` | The authorizing decision, call caps, pinned job manifest and durable ledger. An opened window refuses another manifest. Only a ledger from before a new profile key is taken over, with all its debits. **A ledger used by this code cannot be opened by older code.** [Upgrade steps](../docs/note/T64-openai-candidate-batch.md#ledgers-of-earlier-releases) |
 
 ## Text verification keys (R3-FEATURES-E2, decisions 346-348)
 

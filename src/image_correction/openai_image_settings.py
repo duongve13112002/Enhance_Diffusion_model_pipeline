@@ -250,6 +250,8 @@ class OpenAIImageSettings(_Profile):
     credential_fragment_min_chars: Positive
     max_in_flight: Positive
     max_queue: Count
+    # Candidates of one generation job on the wire at once. ``1`` sends them one after another.
+    candidate_concurrency: Positive
     host_memory_budget_bytes: Positive
     artifact_dir: StrictStr
     window: ImageWindow
@@ -340,6 +342,9 @@ class OpenAIImageSettings(_Profile):
             not re.fullmatch(r"[a-z0-9_]{1,64}", code) for code in self.verification_error_codes
         ):
             raise ValueError("verification_error_codes needs distinct provider codes")
+        if self.candidate_concurrency > self.max_in_flight:
+            # The memory budget covers ``max_in_flight`` requests, so it covers this job too.
+            raise ValueError("candidate_concurrency exceeds max_in_flight")
         if self.peak_memory_bytes > self.host_memory_budget_bytes:
             raise ValueError("host_memory_budget_bytes cannot hold the admitted requests")
         return self
@@ -362,11 +367,34 @@ class OpenAIImageSettings(_Profile):
     @property
     def profile_sha256(self) -> str:
         """What a reviewer approves: every value except the pin of the approval itself."""
+        return self._reviewed_sha256(frozenset())
+
+    def _reviewed_sha256(self, absent: frozenset[str]) -> str:
         reviewed = self.model_dump(
             mode="json", exclude={"window": {"job_manifest_path", "job_manifest_sha256"}}
         )
-        encoded = json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()
+        kept = {name: value for name, value in reviewed.items() if name not in absent}
+        encoded = json.dumps(kept, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
+
+    @property
+    def earlier_profile_sha256s(self) -> tuple[str, ...]:
+        """The digest each earlier release computed for this same profile, newest first.
+
+        Artifact-bound: ledgers of those releases exist. Each step removes the required keys that
+        one release added. A later key of this block needs its own step in front, or every ledger
+        opened before it becomes unreadable.
+        """
+        absent: frozenset[str] = frozenset()
+        digests = []
+        for added in (
+            {"candidate_concurrency"},
+            {"edit_source_orientation", "reference_transfer"},
+            {"qualification_evidence", "max_mask_bytes"},
+        ):
+            absent |= added
+            digests.append(self._reviewed_sha256(absent))
+        return tuple(digests)
 
     def read_qualification(self, paths: ProjectPaths) -> LiveQualification | None:
         """The pinned live record, or ``None`` when the profile names none.
@@ -401,17 +429,35 @@ class OpenAIImageSettings(_Profile):
             raise ValueError("OpenAI image qualification record is for another setup")
         return record
 
-    def resolve_grants(self, paths: ProjectPaths) -> Mapping[tuple[str, str], ImageGrant]:
-        """Read the pinned manifest and return its jobs by mode and original prompt digest."""
-        window = self.window
+    def _read_manifest(self, paths: ProjectPaths) -> bytes:
         path = paths.resolve(
-            window.job_manifest_path, approved_directories={"configs"}, require_exists=True
+            self.window.job_manifest_path, approved_directories={"configs"}, require_exists=True
         )
         try:
             with path.open("rb") as stream:
-                data = stream.read(MAX_MANIFEST_BYTES + 1)
+                return stream.read(MAX_MANIFEST_BYTES + 1)
         except OSError:
             raise ValueError("OpenAI image manifest unavailable") from None
+
+    def earlier_manifest_sha256s(self, paths: ProjectPaths) -> frozenset[str]:
+        """Digests of the manifests that differ from the pinned one in this profile's digest only.
+
+        Each is the pinned file with one earlier digest of this same profile put back. A match
+        proves that no job, grant, destination or other profile changed, without the old file.
+        """
+        data = self._read_manifest(paths)
+        if hashlib.sha256(data).hexdigest() != self.window.job_manifest_sha256:
+            raise ValueError("the OpenAI image manifest differs from its pin")
+        current = self.profile_sha256.encode()
+        return frozenset(
+            hashlib.sha256(data.replace(current, earlier.encode())).hexdigest()
+            for earlier in self.earlier_profile_sha256s
+        )
+
+    def resolve_grants(self, paths: ProjectPaths) -> Mapping[tuple[str, str], ImageGrant]:
+        """Read the pinned manifest and return its jobs by mode and original prompt digest."""
+        window = self.window
+        data = self._read_manifest(paths)
         approved: list[ImageGrantTable] = []
 
         def read_table(value: object) -> str:

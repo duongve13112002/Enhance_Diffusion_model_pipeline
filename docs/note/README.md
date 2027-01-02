@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [OpenAI candidate batches](T64-openai-candidate-batch.md) covers the ledger states of one job's candidates, the limits on their overlap, retries and the difference from Gemini. Use it before raising `openai_image.candidate_concurrency` or reading that ledger. Verification uses Windows CPU doubles, no live call.
+
 - [Hosted edit planning lanes](T64-edit-planning-lanes.md) covers role setup, edit grants, call capacity and durable judge receipts. Windows CPU doubles exercise dispatch and authorization reload.
 
 - [Editor media transport](T64-editor-media.md) covers orientation, pre-dispatch canvas checks and consented reference fitting. Use it when migrating editor profiles, including the 8 GB examples, or reading dispatch evidence. Verification uses Windows CPU doubles.

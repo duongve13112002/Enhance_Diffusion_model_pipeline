@@ -74,6 +74,8 @@ openai_image:
   credential_fragment_min_chars: 8
   max_in_flight: 2
   max_queue: 2
+  # Candidates of one job sent at once, at most max_in_flight. 1 sends them one after another.
+  candidate_concurrency: 1
   # A request whose decoded input pictures no longer fit is refused before the debit.
   host_memory_budget_bytes: 268435456
   artifact_dir: runs/openai-image-example

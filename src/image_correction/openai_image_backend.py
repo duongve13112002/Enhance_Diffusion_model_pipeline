@@ -213,9 +213,11 @@ class ImageRequest:
     generated_source: bool = False
     # Calls this live job has already made. A restarted job starts at zero and is refused.
     prior_debits: int = 0
-    # The job's durable cancellation. It may block, so it is asked in the debit thread, before every
-    # debit including each retry.
+    # The job's durable cancellation. It may block, so it is asked in a thread, before every debit
+    # including each retry and once more between the debit and the send.
     cancelled: Callable[[], bool] | None = None
+    # A stop known to the running event loop. It must not block: it is asked right at the handoff.
+    stopped: Callable[[], bool] | None = None
     # Told the job's debits after each commit, and of each request handed to the transport. A
     # caller that is cancelled later still knows both.
     on_debit: Callable[[int], None] | None = None
@@ -1062,8 +1064,11 @@ class OpenAIImageBackend:
             wire.request_sha256 = _digest(sending.content)
             require_consent()
             await run_non_abandonable_thread(debit)
-            # The commit is the handoff and is never returned. Time that ran out, or a caller that
-            # left, during the commit itself still keeps the bytes here.
+            # The debit is never returned. Whatever ended the job during the commit still keeps the
+            # bytes here, so every check is repeated. No await follows the last two.
+            await run_non_abandonable_thread(may_still_send)
+            if request.stopped is not None and request.stopped():
+                raise _StopError(ImageCode.CANCELLED)
             _require_time(deadline)
             wire.sent = True
             if request.on_dispatch is not None:

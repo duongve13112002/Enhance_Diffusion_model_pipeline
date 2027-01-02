@@ -2709,10 +2709,9 @@ class ProductionGenerationStages:
         failure: str | None = None
 
         def chunk(reason: str | None) -> GeneratedChunk:
-            images = progress.images
             return GeneratedChunk(
-                images=images,
-                seeds=tuple(call.seed + slot for slot in range(len(images))),
+                images=progress.images,
+                seeds=tuple(call.seed + slot for slot in progress.slots),
                 sha256s=tuple(item.evidence.candidate_sha256 for item in progress.completed),
                 identity=dict(binding.identity),
                 failure=reason,
