@@ -271,7 +271,7 @@ class SameIntentOutput(BaseModel):
         )
 
 
-def _same_intent_request(
+def same_intent_request(
     original: str, candidate: str, template_sha256: str, max_reason_characters: int
 ) -> dict[str, str | int]:
     pair = {"original_prompt": original, "rewritten_prompt": candidate}
@@ -282,6 +282,12 @@ def _same_intent_request(
         | {"max_reason_characters": max_reason_characters}
         | {"request_sha256": identity_digest(pair | {"template_sha256": template_sha256})}
     )
+
+
+def same_intent_user_text(request: Mapping[str, str | int]) -> str:
+    """The one wire spelling of a judge request; the OpenAI codec rebuilds and compares it."""
+
+    return json.dumps(request, ensure_ascii=False)
 
 
 def _bounded_record_text(text: str, limit: int) -> tuple[str, bool]:
@@ -1557,7 +1563,7 @@ class PromptEnhancer:
             return False
         reason_limit = self.settings.same_intent.max_reason_characters
         assert reason_limit is not None
-        binding = _same_intent_request(original, candidate, provenance.sha256, reason_limit)[
+        binding = same_intent_request(original, candidate, provenance.sha256, reason_limit)[
             "request_sha256"
         ]
         content = record.get("response_json")
@@ -1704,9 +1710,7 @@ class PromptEnhancer:
         merged = merged_candidate is not None
         if merged != (merged_image_references is not None):
             raise ValueError("merged_image_references go with a merged candidate and only with it")
-        if self.settings.provider_id == PROVIDER_OPENAI and (
-            merged or self.settings.same_intent.enabled
-        ):
+        if self.settings.provider_id == PROVIDER_OPENAI and merged:
             return result("openai_enhancement_unsupported")
         if merged:
             if generation is None or supplied is not None:
@@ -1839,7 +1843,7 @@ class PromptEnhancer:
                 or self._openai_route.settings.policy.allow_cloud is not True
             ):
                 return result("openai_cloud_not_allowed")
-            if supplied is not None or ledger_untrusted:
+            if supplied is not None:
                 return result("openai_enhancement_unsupported")
             disclosed = supplied_references if referenced_names else sent_references
             if disclosed and not external_media_permitted(
@@ -1973,7 +1977,12 @@ class PromptEnhancer:
                 allow_cloud=call_kwargs["allow_cloud"],
                 timeout_seconds=self.settings.call_timeout_seconds,
                 deadline=deadline,
-                check_output_tokens=self.settings.max_output_tokens,
+                check_output_tokens=(
+                    self.settings.max_output_tokens
+                    if self._same_intent_prompt is None
+                    else self.settings.same_intent.max_output_tokens
+                ),
+                same_intent_prompt=self._same_intent_prompt,
             )
             async with asyncio.timeout_at(deadline):
                 return await self._calls(
@@ -2005,6 +2014,7 @@ class PromptEnhancer:
                 lineage["reference_image_transfers"] = [
                     dict(item) for item in client.image_transfers
                 ]
+                await client.release_check()
 
     async def _local(
         self, call_kwargs: dict[str, Any], lineage: dict[str, Any]
@@ -2653,7 +2663,7 @@ class PromptEnhancer:
         candidate_limit = config.max_rejected_candidate_characters
         if reason_limit is None or candidate_limit is None:
             return "same_intent_unavailable"
-        request = _same_intent_request(original, candidate, provenance.sha256, reason_limit)
+        request = same_intent_request(original, candidate, provenance.sha256, reason_limit)
         binding = str(request["request_sha256"])
         timeout = min(config.timeout_seconds, work_deadline - asyncio.get_running_loop().time())
         if timeout <= 0:
@@ -2665,7 +2675,7 @@ class PromptEnhancer:
             async with asyncio.timeout(timeout):
                 raw = await client.request_inline_completion(
                     system_text=system_text,
-                    user_text=json.dumps(request, ensure_ascii=False),
+                    user_text=same_intent_user_text(request),
                     images=(),
                     owner_run_id=request_id,
                     stage=SAME_INTENT_STAGE,

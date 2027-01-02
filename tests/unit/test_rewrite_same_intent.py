@@ -12,7 +12,12 @@ from pydantic import ValidationError
 from image_correction.config import PROMPT_TEXT_TOO_LARGE, GenerationPromptTextRecordSettings
 from image_correction.generation_pipeline import StageReviewError
 from image_correction.model_text_reader import ModelTextReadingError, current_model_text_session
-from image_correction.prompt_enhancement import REWRITE_STAGE, SAME_INTENT_STAGE
+from image_correction.prompt_enhancement import (
+    REWRITE_STAGE,
+    SAME_INTENT_STAGE,
+    same_intent_request,
+    same_intent_user_text,
+)
 from image_correction.vlm_selection import SameIntentSettings
 from tests.unit.test_generation_pipeline_runtime import (
     PROMPT_TAGS,
@@ -357,3 +362,16 @@ async def test_failed_candidate_reader_keeps_first_reason_and_generation_uses_or
         with pytest.raises(StageReviewError, match="model_text_reader_failed"):
             await built.generate_call(request, GenerationCall(seed=2, n=1), PROMPT_TAGS, ())
         assert len(generator.calls) == 1
+
+
+def test_the_judge_request_keeps_its_wire_spelling_for_every_lane():
+    """The Claude call id covers this text, so its key order and verbatim Unicode are fixed."""
+    request = same_intent_request("Hai cốc đỏ", CANDIDATE, "a" * 64, 24)
+    binding = request["request_sha256"]
+    assert same_intent_user_text(request) == (
+        '{"original_prompt": "Hai cốc đỏ", "rewritten_prompt": "' + CANDIDATE + '", '
+        '"max_reason_characters": 24, "request_sha256": "' + binding + '"}'
+    )
+    # The bound of the reason is shown to the judge and is no part of what the verdict binds.
+    assert same_intent_request("Hai cốc đỏ", CANDIDATE, "a" * 64, 99)["request_sha256"] == binding
+    assert same_intent_request("Hai cốc đỏ", CANDIDATE, "b" * 64, 24)["request_sha256"] != binding

@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## OpenAI same-intent check merged with one open limit (T46 slice B, 1248, R-261, R-267)
+
+The second review passed the two spend repairs and found one more P2: the check hold expires by wall time. Merged off by default under decision 1248. Impact measured by the reviewer's probe: after a 600 s forward clock step one job paid a rewrite without its check; no cap was exceeded. PM decision pending user review: the T46 Luna profile may enable the check for its single sequential run. Rejected for now: a monotonic deadline, which does not survive a host restart. [Note](docs/note/R3-rewrite-same-intent.md)
+
 ## Demo audit, mask prompt and placement diagnostics (R-261, R-267)
 
 Source grounding follows the answer's observation type. Editor wording uses pixel coverage because a partial mask can have a full-canvas bounding box. Pre-review FLUX budgets include the possible native-mask line. Placement reports a skipped attempt separately and retains root-cause priority. Evidence from the two recorded jobs is offline. [Editor contract](prompts/editor/edit-instruction.md), [placement diagnostics](docs/note/R3-addrel-host-binding.md)

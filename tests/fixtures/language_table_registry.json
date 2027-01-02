@@ -8676,6 +8676,7 @@
   {"file": "tests/unit/test_openai_reference_verifier.py", "name": "REFERENCE_ONLY", "class": "test-only", "entries": 2, "reason": "cpu-fixture"},
   {"file": "tests/unit/test_openai_reference_verifier.py", "name": "SECOND_LOOK_TAMPERS", "class": "test-only", "entries": 8, "reason": "cpu-fixture"},
   {"file": "tests/unit/test_openai_reference_verifier.py", "name": "WITH_CANDIDATE", "class": "test-only", "entries": 4, "reason": "cpu-fixture"},
+  {"file": "tests/unit/test_openai_same_intent_spend.py", "name": "FAILURES", "class": "test-only", "entries": 4, "reason": "Transport failures of the HTTP double with the result code each one must give."},
   {"file": "tests/unit/test_openai_vlm.py", "name": "OTHER", "class": "test-only", "entries": 6, "reason": "Alternative profile values for required field and refusal tests."},
   {"file": "tests/unit/test_planner_attribution_provider_labels.py", "name": "DISPLAY_LABEL", "class": "test-only", "entries": 3, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-12.md:89."},
   {"file": "tests/unit/test_planner_attribution_provider_labels.py", "name": "HAIKU_ARM", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-12.md:90."},

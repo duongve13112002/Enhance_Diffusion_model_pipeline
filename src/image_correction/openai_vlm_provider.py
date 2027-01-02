@@ -39,6 +39,7 @@ from .openai_edit_reference_media import (
 from .openai_transport_safety import reject_ambient_openai_configuration
 from .openai_vlm_ledger import (
     CallsExhaustedError,
+    CheckHold,
     DollarsExhaustedError,
     JobLimitError,
     LedgerError,
@@ -825,6 +826,13 @@ class OpenAIVlmProvider:
             return False
         return True
 
+    async def release_hold(self, hold: CheckHold) -> None:
+        """Free the slot of a check that will not run. A failure leaves it to the job deadline."""
+        try:
+            await run_non_abandonable_thread(self._ledger.release_hold, hold)
+        except LedgerError:
+            return
+
     @asynccontextmanager
     async def session(self, seconds: float) -> AsyncIterator[None]:
         yield
@@ -939,6 +947,7 @@ class OpenAIVlmProvider:
         is_active: Callable[[], bool] | None = None,
         dispatch_is_active: Callable[[], bool] | None = None,
         handoff_timer: asyncio.Timeout | None = None,
+        check_hold: CheckHold | None = None,
     ) -> tuple[str, bytes, str]:
         settings = self._settings
         dispatched = False
@@ -999,6 +1008,7 @@ class OpenAIVlmProvider:
                 output,
                 logical_id,
                 identity,
+                check_hold=check_hold,
             )
             try:
                 if source is None and (
@@ -1175,8 +1185,12 @@ class OpenAIVlmProvider:
         dispatch_is_active: Callable[[], bool] | None = None,
         edit_references: LiveEditReferenceMedia | None = None,
         handoff_timeout_seconds: float | None = None,
+        check_hold: CheckHold | None = None,
     ) -> ProviderReply:
         """One admitted call with its retries.
+
+        With ``check_hold`` the call is sent only when the window can also pay the check that
+        must follow it. The caller releases a hold whose check does not run.
 
         ``capture_text`` gets the reply before it is validated and ``capture_call`` the ledger
         call id and the request digest of the attempt that answered, so a caller can keep a
@@ -1360,6 +1374,7 @@ class OpenAIVlmProvider:
                         is_active=is_active,
                         dispatch_is_active=dispatch_is_active,
                         handoff_timer=None if call_seconds is None else timer,
+                        check_hold=check_hold,
                     )
             except (TransferNotCurrentError, EditReferenceStoreBusyError):
                 raise

@@ -10,7 +10,7 @@ import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -122,6 +122,20 @@ class Capacity:
     remaining_usd: Fraction
 
 
+@dataclass(frozen=True, slots=True)
+class CheckHold:
+    """The one check a paid call needs after it, admitted in the same transaction as that call.
+
+    ``logical_id`` is the check's own call id and ``output`` its output bound. ``deadline`` is
+    the job's monotonic deadline, which also ends a hold that a stopped process left behind.
+    """
+
+    logical_id: str
+    output: int
+    deadline: float
+    token: str = field(default_factory=lambda: uuid4().hex)
+
+
 class OpenAILedger:
     """Reserve the maximum before each wire attempt, including every explicit retry.
 
@@ -225,6 +239,11 @@ class OpenAILedger:
                 f"{self.path.as_uri()} {self._instance} {self._arm.manifest_sha256}".encode()
             )
             self._check(db, bound=self._anchor.exists())
+            # Additive, so the layout number stays. A hold is no paid row: it only keeps a slot.
+            db.execute("""CREATE TABLE IF NOT EXISTS openai_check_holds (
+                token TEXT PRIMARY KEY, variant TEXT NOT NULL, parent_sha256 TEXT NOT NULL,
+                role TEXT NOT NULL, logical_id TEXT NOT NULL, charged TEXT NOT NULL,
+                expires_at REAL NOT NULL, UNIQUE(variant, logical_id))""")
         # Bind the decision only to a verified, committed ledger, so a refused open leaves
         # nothing behind that would refuse the right file later. The ledger's write lock
         # keeps a second opener from reading a half-written pin.
@@ -336,7 +355,26 @@ class OpenAILedger:
             if state not in {"dispatched", "settled", "cancelled"} or Fraction(cost) < 0:
                 raise LedgerError()
             remaining -= Fraction(cost)
-        return Capacity(window.max_window_calls - used, remaining)
+        holds = db.execute(
+            "SELECT charged FROM openai_check_holds WHERE expires_at>?", (time.time(),)
+        ).fetchall()
+        for (cost,) in holds:
+            remaining -= Fraction(cost)
+        return Capacity(window.max_window_calls - used - len(holds), remaining)
+
+    def _held(self, db: SqliteConnection, parent: str, role: str) -> tuple[int, int]:
+        """Checks held for this prompt and not booked yet: of every role, and of ``role``."""
+        total, own = db.execute(
+            "SELECT COUNT(*), COALESCE(SUM(role=?),0) FROM openai_check_holds "
+            "WHERE variant=? AND parent_sha256=? AND expires_at>?",
+            (role, self.variant, parent, time.time()),
+        ).fetchone()
+        return int(total), int(own)
+
+    def release_hold(self, hold: CheckHold) -> None:
+        """Free the slot of a check that was never booked. Without a hold this does nothing."""
+        with self._transaction(busy_deadline=hold.deadline) as db:
+            db.execute("DELETE FROM openai_check_holds WHERE token=?", (hold.token,))
 
     def capacity(self) -> Capacity:
         with self._transaction() as db:
@@ -388,6 +426,9 @@ class OpenAILedger:
                     "AND state<>'cancelled'",
                     (role, self.variant, parent),
                 ).fetchone()
+                held, held_role = self._held(db, parent, role)
+                attempts += held
+                logical += held_role
                 if (
                     logical + calls > self.settings.window.role_limits[role]
                     or attempts + attempts_per_call * calls > self.settings.window.max_calls_per_job
@@ -502,8 +543,14 @@ class OpenAILedger:
         source_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
         dispatch_current: Callable[[], bool] | None = None,
         edit_reference_guard: AbstractContextManager[GeneratedSourceDispatch] | None = None,
+        check_hold: CheckHold | None = None,
     ) -> str:
-        """Inclusive ceilings. A crash after this commit never frees a possibly billed slot."""
+        """Inclusive ceilings. A crash after this commit never frees a possibly billed slot.
+
+        ``check_hold`` admits this call only together with the check that must follow it: every
+        ceiling must hold both, and the check's slot is kept until that check is booked, the
+        hold is released or the job's deadline passes.
+        """
         admission = (
             CallAdmission(role=STAGE, mode="generate", original_sha256=original)
             if attempt is None
@@ -540,6 +587,12 @@ class OpenAILedger:
         ):
             raise LedgerError()
         quote = maximum_cost(self.settings, output)
+        calls, held_quote = 1, Fraction()
+        if check_hold is not None:
+            if not 0 < check_hold.output <= self.settings.max_output_tokens:
+                raise LedgerError()
+            # Protocol-bound: the call and its one check.
+            calls, held_quote = 2, maximum_cost(self.settings, check_hold.output)
         key = grant.parent or grant
         parent = hashlib.sha256(f"{key.mode}:{key.original_sha256}".encode()).hexdigest()
         limit = self.settings.window.role_limits[role]
@@ -566,6 +619,13 @@ class OpenAILedger:
                 attempt and (attempt.logical_id != logical or attempt.deadline <= time.monotonic())
             ):
                 raise LedgerError()
+            # A held check takes its own slot back here. A refusal below restores the hold.
+            db.execute(
+                "DELETE FROM openai_check_holds "
+                "WHERE expires_at<=? OR (variant=? AND logical_id=?)",
+                (time.time(), self.variant, logical),
+            )
+            held, held_role = self._held(db, parent, role)
             attempts = db.execute(
                 "SELECT COUNT(*) FROM openai_attempts WHERE variant=? AND parent_sha256=? "
                 "AND state<>'cancelled'",
@@ -580,11 +640,12 @@ class OpenAILedger:
             ordinal = 0 if attempt is None else attempt.ordinal
             if ordinal != retries or ordinal > self.settings.max_retries:
                 raise LedgerError()
-            if attempts >= self.settings.window.max_calls_per_job or (
-                not retries and picks >= limit
+            if attempts + held + calls > self.settings.window.max_calls_per_job or (
+                not retries and picks + held_role + calls > limit
             ):
                 raise JobLimitError()
-            if self._capacity(db).remaining_usd < quote:
+            capacity = self._capacity(db)
+            if capacity.remaining_usd < quote + held_quote:
                 raise DollarsExhaustedError()
             dispatch = None if source_guard is None else source.enter_context(source_guard)
             if source_guard is not None and (
@@ -606,6 +667,9 @@ class OpenAILedger:
             # This signal checks local ownership only. No job store access under this lock.
             if dispatch_current is not None and not dispatch_current():
                 raise TimeoutError
+            # The store counts paid rows only, so held checks are compared here.
+            if capacity.remaining_calls < calls:
+                raise CallsExhaustedError()
             self._store.admit(db, arm, time.time(), self._instance)
             db.execute(
                 "INSERT INTO openai_attempts (call_id,job,original_sha256,request_sha256,"
@@ -628,6 +692,21 @@ class OpenAILedger:
                 ),
             )
             db.execute("INSERT INTO openai_calls VALUES (?,?)", (row, arm.authorizing_decision))
+            if check_hold is not None:
+                db.execute(
+                    "INSERT INTO openai_check_holds (token,variant,parent_sha256,role,logical_id,"
+                    "charged,expires_at) VALUES (?,?,?,?,?,?,?)",
+                    (
+                        check_hold.token,
+                        self.variant,
+                        parent,
+                        role,
+                        check_hold.logical_id,
+                        str(held_quote),
+                        # A passed deadline gives an expired hold, which no reader counts.
+                        time.time() + check_hold.deadline - time.monotonic(),
+                    ),
+                )
             if dispatch is not None:
                 dispatch.require_active()
             if (

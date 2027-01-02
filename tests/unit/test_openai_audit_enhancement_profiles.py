@@ -17,7 +17,7 @@ from image_correction.config import (
 )
 from image_correction.paths import ProjectPaths
 from tests.support.network_guard import no_network  # noqa: F401
-from tests.unit.test_openai_audit_enhancement import digest, profile
+from tests.unit.test_openai_audit_enhancement import digest, profile, same_intent_profile
 from tests.unit.test_openai_reader_provider import MODEL_TEXT, REVIEWED, reader_profile
 from tests.unit.test_openai_requirement_provider import _runtime
 
@@ -80,7 +80,7 @@ def test_each_vision_role_can_be_selected_independently(disabled: str) -> None:
     ("field", "reason"),
     [
         ("rewrite_max_output_tokens", "at most vlm.enhancement.max_output_tokens"),
-        ("max_output_tokens", "requires its named direct trusted-ledger window"),
+        ("max_output_tokens", "requires its named direct rewrite window"),
     ],
 )
 def test_enhancement_output_limits_fit_the_transport(field: str, reason: str) -> None:
@@ -286,3 +286,88 @@ def test_combined_window_requires_a_manifest_grant_for_every_role(tmp_path: Path
     for role in roles:
         with pytest.raises(ValueError, match=f"OpenAI {role} requires a registered job grant"):
             registered_roles(role)
+
+
+def test_the_same_intent_block_of_the_example_loads_on_openai() -> None:
+    settings = RuntimeSettings.model_validate(same_intent_profile(profile()))
+    assert settings.vlm is not None and settings.openai_vlm is not None
+    check = settings.vlm.enhancement.same_intent
+    assert (check.enabled, check.max_calls_per_job, check.max_output_tokens) == (True, 1, 1024)
+    assert settings.vlm.enhancement.provider_id == "openai"
+    # The check is a second call of the same role, so the reviewed manifest stays valid.
+    settings.openai_vlm.resolve_grant(ProjectPaths(Path(__file__).parents[2]))
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "reason"),
+    [
+        (("verification", "attesting_providers"), ["local"], "attesting_providers"),
+        (("verification", "attesting_providers"), [], "attesting_providers"),
+        (("openai_vlm", "require_metadata"), False, "openai_vlm.require_metadata=true"),
+        (
+            ("vlm", "enhancement", "same_intent", "max_calls_per_job"),
+            2,
+            "max_calls_per_job on openai must be 1",
+        ),
+        (("vlm", "enhancement", "same_intent", "max_calls_per_job"), 0, "max_calls_per_job"),
+        (
+            ("openai_vlm", "window", "role_limits", "prompt_enhancement"),
+            1,
+            "named direct rewrite window",
+        ),
+        (("policy", "allow_cloud"), False, "allow_cloud"),
+        (("merged_vlm", "mode"), "on", "same_intent needs the direct enhancer route"),
+        (
+            ("generation_pipeline", "enhancement", "verify_caller_supplied"),
+            True,
+            "verify_caller_supplied",
+        ),
+    ],
+)
+def test_the_openai_check_is_refused_without_its_authority(
+    path: tuple[str, ...], value: object, reason: str
+) -> None:
+    raw = same_intent_profile(profile())
+    parent = raw
+    for key in path[:-1]:
+        parent = parent[key]
+    parent[path[-1]] = value
+    with pytest.raises(ValidationError, match=reason):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "enabled",
+        "max_calls_per_job",
+        "timeout_seconds",
+        "max_output_tokens",
+        "max_reason_characters",
+        "max_rejected_candidate_characters",
+    ],
+)
+def test_the_openai_check_requires_every_value(key: str) -> None:
+    raw = same_intent_profile(profile())
+    del raw["vlm"]["enhancement"]["same_intent"][key]
+    with pytest.raises(ValidationError, match=r"same_intent|explicitly"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_the_role_allowance_holds_exactly_one_rewrite_and_one_check() -> None:
+    raw = same_intent_profile(profile())
+    raw["openai_vlm"]["window"]["role_limits"]["prompt_enhancement"] = 2
+    settings = RuntimeSettings.model_validate(raw)
+    assert settings.openai_vlm is not None
+    assert settings.openai_vlm.window.role_limits["prompt_enhancement"] == 2
+
+
+def test_an_untrusted_plan_may_be_rewritten_on_openai_only_with_the_check() -> None:
+    raw = same_intent_profile(profile())
+    raw["generation_pipeline"]["enhancement"]["untrusted_ledger"] = "same_intent_check"
+    settings = RuntimeSettings.model_validate(raw)
+    assert settings.generation_pipeline is not None
+    assert settings.generation_pipeline.enhancement.untrusted_ledger == "same_intent_check"
+    raw["vlm"]["enhancement"]["same_intent"]["enabled"] = False
+    with pytest.raises(ValidationError, match="untrusted_ledger same_intent_check needs"):
+        RuntimeSettings.model_validate(raw)

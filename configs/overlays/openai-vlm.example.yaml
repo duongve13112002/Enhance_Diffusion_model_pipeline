@@ -1,5 +1,26 @@
 # Shared text-only selector and planner example over configs/dev.yaml.
 # Obtain lead authorization and pin the approved manifest and variant before any paid send.
+#
+# Same-intent check of a rewritten prompt on OpenAI (decision 1249). Off here: apply
+# openai-vlm-vision.example.yaml first (it puts the rewrite on OpenAI), then uncomment these lines
+# in an own overlay on top. One text-only call judges the rewrite and only "same" releases it. It
+# replaces the ledger extraction, so a rewrite and its check stay two calls of the
+# prompt_enhancement role and the reviewed manifest needs no new role or receipt. Keep
+# openai_vlm.require_metadata true. max_calls_per_job must be 1 on this lane.
+# With the check on, generation_pipeline.enhancement.untrusted_ledger may be same_intent_check.
+# same-intent-block-begin
+# verification:
+#   attesting_providers: [local, openai]
+# vlm:
+#   enhancement:
+#     same_intent:
+#       enabled: true
+#       max_calls_per_job: 1
+#       timeout_seconds: 30.0
+#       max_output_tokens: 1024
+#       max_reason_characters: 240
+#       max_rejected_candidate_characters: 1200
+# same-intent-block-end
 policy:
   allow_cloud: true
 merged_vlm:

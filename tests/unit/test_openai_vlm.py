@@ -2056,13 +2056,13 @@ def test_deadline_passed_at_the_ledger_is_a_deadline(
     calls = mock_sdk(monkeypatch, [])
     dispatch, unlimited = provider._ledger.dispatch, asyncio.timeout
 
-    def late(*args: Any) -> str:
+    def late(*args: Any, **kwargs: Any) -> str:
         """Outlast the deadline before, during or after the reservation."""
-        owner = dispatch(*args) if case == "committed" else ""
+        owner = dispatch(*args, **kwargs) if case == "committed" else ""
         time.sleep(max(0.0, args[-1].deadline - time.monotonic()) + 0.02)
         if case == "busy":
             raise LedgerError("ledger is busy, try again")
-        return owner or dispatch(*args)
+        return owner or dispatch(*args, **kwargs)
 
     monkeypatch.setattr(provider._ledger, "dispatch", late)
     # The ledger answers before the loop's own timer fires.
@@ -2090,7 +2090,7 @@ def test_ledger_refusal_before_the_deadline_stays_a_setup_error(
 ) -> None:
     calls = mock_sdk(monkeypatch, [])
 
-    def refuse(*_: Any) -> str:
+    def refuse(*_: Any, **__: Any) -> str:
         raise LedgerError()
 
     monkeypatch.setattr(provider._ledger, "dispatch", refuse)

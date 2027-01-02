@@ -15837,6 +15837,20 @@ class RuntimeSettings(FrozenConfigModel):
                 if generation is not None and generation.mode in {"vlm", "caller_or_vlm"}
                 else 0
             )
+            if check.enabled:
+                # Safety-bound: the verdict releases a rewrite, so its reply must prove its request.
+                if openai is None or openai.require_metadata is not True:
+                    raise ValueError(
+                        "vlm.enhancement.same_intent on openai requires "
+                        "openai_vlm.require_metadata=true"
+                    )
+                # Protocol-bound: the lane makes one check per rewrite, and its job grants fund
+                # exactly that pair. A larger value would never take effect, so it is refused.
+                if check.max_calls_per_job != ENHANCER_LEDGER_CALLS:
+                    raise ValueError(
+                        "vlm.enhancement.same_intent.max_calls_per_job on openai must be "
+                        f"{ENHANCER_LEDGER_CALLS}: one check follows one rewrite"
+                    )
             if (
                 openai is None
                 or backend is None
@@ -15849,12 +15863,9 @@ class RuntimeSettings(FrozenConfigModel):
                 or not rewrites
                 or self.requirement_planner is None
                 or not self.requirement_planner.enabled
-                or check.enabled
                 or role.verify_caller_supplied
-                or (
-                    generation is not None
-                    and (generation.verify_caller_supplied or generation.untrusted_ledger != "skip")
-                )
+                # ``_validate_generation_enhancement`` ties ``untrusted_ledger`` to the check.
+                or (generation is not None and generation.verify_caller_supplied)
                 or (self.merged_vlm is not None and self.merged_vlm.mode == "on")
                 or role.rewrite_max_output_tokens is None
                 or role.max_output_tokens > openai.max_output_tokens
@@ -15862,9 +15873,7 @@ class RuntimeSettings(FrozenConfigModel):
                 or backend.capabilities.max_images < references
                 or (references and openai.capability.vision is None)
             ):
-                raise ValueError(
-                    "OpenAI enhancement requires its named direct trusted-ledger window"
-                )
+                raise ValueError("OpenAI enhancement requires its named direct rewrite window")
             return self
         if provider != PROVIDER_GEMINI:
             return self

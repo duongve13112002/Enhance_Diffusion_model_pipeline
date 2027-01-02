@@ -13,7 +13,15 @@ The rewrite and verdict share the existing `prompt_enhancement_primary` partitio
 40-call partition, at most 20 changed rewrites can each receive both calls if no other work has
 spent the partition. Each dispatch still reserves its own ledger row. The reusable
 [direct-route overlay](../../configs/overlays/rewrite-same-intent.example.yaml) enables the
-same protocol for the configured local or Gemini enhancer. Those providers keep their existing
+same protocol for the configured local or Gemini enhancer. The OpenAI `prompt_enhancement`
+role takes the check from the commented block of the
+[OpenAI example](../../configs/overlays/openai-vlm.example.yaml) (T46 slice B, off by default):
+one rewrite and one judge call per job, each sent once whatever `max_retries` says, and the
+rewrite is sent only when its ledger transaction can also hold a slot for the check
+(`openai_check_holds`); otherwise nothing is sent and the plain prompt is used. Known limit
+(second review, open): the hold expires by wall time, so a forward clock step during a job
+can free it early and a restarted host waits for the wall expiry; no cap is exceeded, a job
+may then pay a rewrite it cannot check. Offline evidence only. Those providers keep their existing
 ledger proof on profiles with the switch disabled. Merged and caller-supplied candidates have
 their own admission policies.
 

@@ -1,4 +1,4 @@
-"""OpenAI contracts for source observation and trusted-ledger prompt enhancement."""
+"""OpenAI contracts for source observation and checked prompt enhancement."""
 
 from __future__ import annotations
 
@@ -34,12 +34,13 @@ from .observation_audit import (
     REFERENCE_REGION_OBSERVE_REVISION,
 )
 from .openai_planner_schema import planner_payload_from_wire, project_openai_planner_schema
+from .openai_vlm_ledger import CheckHold
 from .openai_vlm_provider import OpenAIVlmProvider, _document
 from .openai_vlm_settings import CallAdmission, Mode, StageContract
 from .reader_judges import _validate_reader_payload
 from .route_a_reply_capture import ReplyCapture
 from .vlm_backends import bound_backend
-from .vlm_provider_ids import PROVIDER_OPENAI
+from .vlm_provider_ids import PROVIDER_OPENAI, may_attest
 from .vlm_providers import (
     ProviderBuild,
     ProviderImage,
@@ -54,7 +55,8 @@ if TYPE_CHECKING:
     from .prompts import PromptEnvelope
     from .qwen_client import InlineImageAttachment
     from .requirement_planner import RenderedPlannerPrompt
-    from .vlm_prompts import RenderedVlmPrompt
+    from .vlm_prompts import PromptTemplateProvenance, RenderedVlmPrompt
+    from .vlm_selection import SameIntentSettings
 
 ENHANCEMENT_STAGE: Final = "prompt_enhancement"
 
@@ -192,15 +194,25 @@ class EnhancementRequest(ProviderRequest):
     check: RenderedPlannerPrompt | None = field(default=None, repr=False)
     original: str = field(default="", repr=False)
     candidate: PromptEnvelope | None = field(default=None, repr=False)
+    # Set only on the same-intent check: the rewrite it judges and the approved judge template.
+    judged_rewrite: str | None = field(default=None, repr=False)
+    judge_template_sha256: str = ""
 
 
 class EnhancementCodec:
+    """The rewrite and the one text-only check that follows it.
+
+    The check is the candidate's ledger extraction or, where the profile enables it, the
+    same-intent verdict. Both name the SHA-256 of the rewrite they check, which the provider
+    accepts only once and only right after the admitted call that wrote it.
+    """
+
     def __init__(self, settings: RuntimeSettings) -> None:
         from .planner_wire_schema import (
             EXCERPT_CHARACTER_PATTERN,
             project_requirement_planner_wire_schema,
         )
-        from .prompt_enhancement import EnhancementOutput
+        from .prompt_enhancement import EnhancementOutput, SameIntentOutput
         from .requirement_ledger import MAX_LEDGER_REQUIREMENTS
 
         profile = settings.requirement_planner
@@ -209,7 +221,7 @@ class EnhancementCodec:
         self._rewrite = EnhancementOutput.model_json_schema()
         self._wire_revision = profile.wire_revision
         self._language_fields = profile.language_fields.mode == "required"
-        self.schemas = (
+        self.schemas: tuple[dict[str, Any], ...] = (
             self._rewrite,
             project_openai_planner_schema(
                 project_requirement_planner_wire_schema(
@@ -221,6 +233,62 @@ class EnhancementCodec:
                 )
             ),
         )
+        self._same_intent: SameIntentSettings | None = None
+        if settings.vlm is not None and settings.vlm.enhancement.same_intent.enabled:
+            # Safety-bound: the verdict releases a rewrite, so the profile must let OpenAI attest
+            # and every reply must prove its request. Refused here, before the rewrite is paid.
+            block = settings.openai_vlm
+            if (
+                block is None
+                or block.require_metadata is not True
+                or not may_attest(PROVIDER_OPENAI, settings.verification.attesting_providers)
+            ):
+                raise ValueError("OpenAI same-intent check is not authorized by the profile")
+            self._same_intent = settings.vlm.enhancement.same_intent
+            self.schemas += (SameIntentOutput.model_json_schema(),)
+
+    def _same_intent_contract(self, request: EnhancementRequest, rewrite: str) -> StageContract:
+        """Accept exactly the judge request of this original, this rewrite and this template."""
+        from .prompt_enhancement import (
+            SAME_INTENT_STAGE,
+            SameIntentOutput,
+            same_intent_request,
+            same_intent_user_text,
+        )
+
+        check = self._same_intent
+        if (
+            check is None
+            or check.max_reason_characters is None
+            or request.images
+            or request.check is not None
+            or request.candidate is not None
+            or request.max_output_tokens != check.max_output_tokens
+            or request.user_text
+            != same_intent_user_text(
+                same_intent_request(
+                    request.original,
+                    rewrite,
+                    request.judge_template_sha256,
+                    check.max_reason_characters,
+                )
+            )
+        ):
+            raise ValueError("OpenAI same-intent request mismatch")
+        schema = SameIntentOutput.model_json_schema()
+
+        def validate(reply: Mapping[str, Any]) -> None:
+            # The shape only. The enhancer compares the binding and reads the verdict.
+            _validate_reader_payload(reply, schema)
+
+        return StageContract(
+            f"{SAME_INTENT_STAGE}:{request.judge_template_sha256}",
+            request.system_text,
+            schema,
+            (),
+            validate,
+            followup_prompt_sha256=hashlib.sha256(rewrite.encode()).hexdigest(),
+        )
 
     def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
         from .requirement_ledger import PlannerAttemptKind
@@ -231,6 +299,8 @@ class EnhancementCodec:
             or hashlib.sha256(request.original.encode()).hexdigest() != admission.original_sha256
         ):
             raise ValueError("OpenAI enhancement admission mismatch")
+        if request.judged_rewrite is not None:
+            return self._same_intent_contract(request, request.judged_rewrite)
         if request.check is None:
             if request.user_text != request.original and (
                 _document(request.user_text.encode()).get("original_prompt") != request.original
@@ -284,7 +354,13 @@ def reference_images(attachments: tuple[InlineImageAttachment, ...]) -> tuple[Pr
 
 
 class EnhancementClient:
-    """A single rewrite and its optional text-only ledger extraction for one admitted job."""
+    """A single rewrite and its one optional text-only check for one admitted job.
+
+    ``same_intent_prompt`` is the approved judge prompt when the profile enables that check. The
+    verdict then replaces the ledger extraction, so a rewrite never costs more than two calls:
+    both are sent once, whatever ``max_retries`` says, and the rewrite is sent only when the
+    window can pay both. ``check_output_tokens`` is the output bound of the check that runs.
+    """
 
     def __init__(
         self,
@@ -296,6 +372,7 @@ class EnhancementClient:
         timeout_seconds: float,
         deadline: float,
         check_output_tokens: int,
+        same_intent_prompt: tuple[str, PromptTemplateProvenance] | None = None,
     ) -> None:
         from .openai_vlm_settings import SDK_VERSION
 
@@ -305,9 +382,11 @@ class EnhancementClient:
         self._deadline = deadline
         self._timeout_seconds = timeout_seconds
         self._check_output_tokens = check_output_tokens
+        self._same_intent_prompt = same_intent_prompt
         self._rewrite: str | None = None
         self._owner: str | None = None
         self._check_started = False
+        self._hold: CheckHold | None = None
         self.planner_identity = (PROVIDER_OPENAI, provider.model_id, f"openai-{SDK_VERSION}")
         self.image_transfers: tuple[Mapping[str, Any], ...] = ()
         self.attempted_rewrite = False
@@ -332,10 +411,28 @@ class EnhancementClient:
         timeout_seconds: float,
         max_output_tokens: int | None = None,
     ) -> EscalatedRawResponse:
+        from .prompt_enhancement import SAME_INTENT_STAGE
+
+        if stage == SAME_INTENT_STAGE:
+            return await self._judge_rewrite(
+                system_text=system_text,
+                user_text=user_text,
+                images=images,
+                owner_run_id=owner_run_id,
+                response_schema=response_schema,
+                timeout_seconds=timeout_seconds,
+                max_output_tokens=max_output_tokens,
+            )
         if stage != ENHANCEMENT_STAGE or self._owner is not None:
             raise ProviderSetupError("OpenAI enhancement rewrite is unavailable")
         self._owner = owner_run_id
         sent = reference_images(images)
+        if self._same_intent_prompt is not None:
+            self._hold = CheckHold(
+                await self._provider.call_id(self._job_id, f"{owner_run_id}:{SAME_INTENT_STAGE}"),
+                self._check_output_tokens,
+                self._deadline,
+            )
         seen = ReplyCapture()
         try:
             reply = await self._provider.complete(
@@ -355,6 +452,8 @@ class EnhancementClient:
                 deadline=self._call_deadline(timeout_seconds),
                 role_cap=None,
                 seen=seen,
+                send_once=self._hold is not None,
+                check_hold=self._hold,
             )
         finally:
             self.attempted_rewrite = seen.sent
@@ -369,6 +468,67 @@ class EnhancementClient:
         self._rewrite = _document(reply.content.encode())["prompt"]
         return EscalatedRawResponse(reply.content, reply.sha256, self._provider.model_id)
 
+    async def _judge_rewrite(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: tuple[InlineImageAttachment, ...],
+        owner_run_id: str,
+        response_schema: dict[str, Any],
+        timeout_seconds: float,
+        max_output_tokens: int | None,
+    ) -> EscalatedRawResponse:
+        """The one same-intent call about this client's own rewrite.
+
+        The codec compares ``user_text`` with the rewrite recorded here, never with one the
+        caller names.
+        """
+        from .prompt_enhancement import SAME_INTENT_STAGE
+
+        prompt = self._same_intent_prompt
+        if (
+            prompt is None
+            or self._rewrite is None
+            or self._owner != owner_run_id
+            or self._check_started
+            or images
+            or system_text != prompt[0]
+        ):
+            raise ProviderSetupError("OpenAI same-intent check is outside its rewrite")
+        self._check_started = True
+        template_sha256 = prompt[1].sha256
+        seen = ReplyCapture()
+        try:
+            reply = await self._provider.complete(
+                EnhancementRequest(
+                    await self._provider.call_id(
+                        self._job_id, f"{owner_run_id}:{SAME_INTENT_STAGE}"
+                    ),
+                    f"{SAME_INTENT_STAGE}:{template_sha256}",
+                    system_text,
+                    user_text,
+                    response_schema,
+                    max_output_tokens=max_output_tokens,
+                    identity=self._identity,
+                    original=self._original,
+                    judged_rewrite=self._rewrite,
+                    judge_template_sha256=template_sha256,
+                ),
+                lambda _: None,
+                job_id=self._job_id,
+                # The check has its own profile timeout, so the rewrite's call timeout is not used.
+                deadline=min(self._deadline, asyncio.get_running_loop().time() + timeout_seconds),
+                role_cap=None,
+                seen=seen,
+                send_once=True,
+            )
+        finally:
+            self.attempted_check = seen.sent
+        if not reply.identity_verified or seen.image_transfers:
+            raise ProviderSetupError("OpenAI same-intent evidence is unverified")
+        return EscalatedRawResponse(reply.content, reply.sha256, self._provider.model_id)
+
     async def request_candidate_ledger(
         self,
         envelope: PromptEnvelope,
@@ -381,6 +541,7 @@ class EnhancementClient:
             self._owner != owner_run_id
             or self._rewrite != envelope.raw_content
             or self._check_started
+            or self._same_intent_prompt is not None
         ):
             raise ProviderSetupError("OpenAI enhancement candidate is outside its rewrite")
         self._check_started = True
@@ -420,6 +581,11 @@ class EnhancementClient:
             reply.sha256,
             self._provider.model_id,
         )
+
+    async def release_check(self) -> None:
+        """Give back the slot of a check that did not run. Call it when the job's work ends."""
+        if self._hold is not None:
+            await self._provider.release_hold(self._hold)
 
     def _call_deadline(self, timeout_seconds: float) -> float:
         return min(
