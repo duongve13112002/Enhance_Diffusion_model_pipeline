@@ -2440,6 +2440,7 @@ def reference_items(
     ledger: RequirementLedger,
     *,
     max_image_pixels: int,
+    user_reference_digests: frozenset[str] = frozenset(),
 ) -> tuple[tuple[GenerationReferenceItem, ...], bool]:
     """The references the generator received, as acceptance items, in send order.
 
@@ -2494,6 +2495,9 @@ def reference_items(
                 image=payload,
                 requirement_ids=owned,
                 stated_attributes=first.stated_attributes,
+                store_reference=(
+                    not is_user_reference(record) and record.blob_id not in user_reference_digests
+                ),
             )
         )
     return tuple(items), unassignable
@@ -5629,6 +5633,9 @@ class GenerationPipelineService:
                 bundle.model_copy(update={"references": judged_records}),
                 images,
                 plan.ledger,
+                user_reference_digests=frozenset(
+                    item.sha256 for item in submission.user_references or ()
+                ),
                 max_image_pixels=(
                     limits.reference_max_pixels
                     if generator_limits is None

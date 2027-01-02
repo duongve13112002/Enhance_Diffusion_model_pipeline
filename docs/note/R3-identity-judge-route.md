@@ -8,7 +8,7 @@ Evidence: `runs/lr779/arms-r5/lr779-gen-vn-01-r32`, `...-r34`, `...-r35` (lr779 
 
 ## Behaviour
 
-`generation_pipeline.acceptance.identity_judge` names the provider of the identity judgement. Acceptance is unchanged: it still calls one `JudgeCallable` through `run_identity_judgement` (templates, strict parsing, per-reference batches and extra calls are the same). What changed:
+`generation_pipeline.acceptance.identity_judge` names the provider of the identity judgement. Acceptance calls one `JudgeCallable` through `run_identity_judgement`. For the current questions and template evidence, see [decision 1253](../../prompts/vlm/reference-identity.md).
 
 - `generation_identity_judge.IdentityJudgeRoute` builds that callable per job from one `ReferenceVerifyCallable` (the shape of every cloud verifier): `local` wraps the stage client (`inline_judgement`), `claude` the metered `ClaudeReferenceVerifier`, `gemini` the Gemini `reference_verify` stage verifier. Acceptance knows no provider.
 - Fail-closed allowlist: a call returns text only when cloud admission (policy, job `allow_cloud`, original-prompt binding), the job's `max_calls_per_job`, the remaining job deadline, releasability of every image (a guarded automatic reference has no byte accessor and never goes to a cloud provider) and a digest-bound reply of one consistent model all hold. Every other case (refusal, timeout, transport failure, cap, missing grant, expired deadline, unbound reply, a model that changes within the job) raises inside the judge, so `run_identity_judgement` marks that call's keywords `unknown`, never `match`. Reply text that was received before a failure stays evidence.

@@ -9,6 +9,7 @@ live inference.
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -560,10 +561,13 @@ async def test_ft18_a_reference_identity_that_does_not_match_never_passes(
     tmp_path: Path, verdict: tuple[str, str]
 ) -> None:
     settings, stages, _ = retrieval_setup()
-    stages.judge = ScriptedJudge({"R1": verdict, "R2": verdict, "R3": verdict})
+    judge = ScriptedJudge({"R1": verdict, "R2": verdict, "R3": verdict})
+    stages.judge = judge
     service, _, _ = dated(tmp_path, settings, stages)
     job = await finished(service)
     assert job.state is not State.COMPLETED and job.record["result"]["passed"] is False
+    keywords = [row for call in judge.calls for row in json.loads(call["user_text"])["keywords"]]
+    assert keywords and all(row["store_reference"] is True for row in keywords)
     await service.aclose()
 
 

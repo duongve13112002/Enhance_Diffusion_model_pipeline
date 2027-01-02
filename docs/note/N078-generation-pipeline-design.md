@@ -150,7 +150,7 @@ Changes:
 ### 3.5 Select and accept (R-221, R-222, R-165, R-218)
 
 - **Verifier:** `VisualVerificationRequest` (`visual_verifier.py:143-206`) requires a SOURCE distinct from the candidate and provenance `source_sha256` (:492); `observation_verify.py:62` `VERIFY_SYSTEM_TEXT` speaks of an edit. Add `GenerationVerificationRequest` (no source, no preservation goals, requirements from the ORIGINAL ledger, references with assignments) and a builder next to `build_observation_call` (`visual_verifier.py:522`) using a new system text revision `GEN_OBSERVATION_VERIFY_V01` ("You check a generated image ..."). Existing edit verification is unchanged.
-- **Identity:** `run_identity_judgement(judge, *, candidate, items, ...)` (`auto_reference_audit.py:280`; allowed match/mismatch/unknown; template `auto_reference_identity_v02`) per candidate against its references, with `reference_consistency` consistent/contradicts/unknown.
+- **Identity:** `run_identity_judgement` compares each candidate with its references, with `match`/`mismatch`/`unknown` and `reference_consistency` consistent/contradicts/unknown. [Decision 1253 prompt contract](../../prompts/vlm/reference-identity.md).
 - **Automatic identity metric (Q-3 "còn độ đo này tui muốn bạn làm auto nha"):** DINO service `POST /v1/embeddings` (`dino_server.py:262`, N065, decision 190d) candidate-to-reference cosine. `acceptance.identity_metric: off | report | gate`, default `report`; `gate` refused by validation until a calibrated threshold artifact is configured (gap).
 - **Ranking (deterministic):** verdict tier (passed > unverified > not passed) -> mandatory requirements satisfied (desc) -> unverifiable count (asc) -> identity matches (desc) -> DINO mean (desc, only when `report`; never overrides a verdict) -> seed order.
 - **Pass:** every mandatory requirement satisfied, none unverifiable, every identity `match` and `consistent`, and no cap reason in the job. Otherwise `completed_unverified` / `needs_review` / `not_completed` (`result_gate.py:32-38`). Each candidate is one automatic pass with its own verdict (R-218).
@@ -225,7 +225,7 @@ Every new field also updates `tests/config_factories.py` (lesson) and gets an ov
 | Partial no match | those keywords omitted | not capped | per keyword |
 | Retrieval unavailable (setup, transport, auth, binding, expiry) | text-only generation | capped unverified/NEEDS_REVIEW (R-229) | `retrieval_unavailable` + cause |
 | Over cap | >=1 per keyword by score, lowest keywords dropped, generate | not capped | `dropped_by_cap` + scores |
-| `query_unsupported` | keyword not retrieved | capped | `query_unsupported` |
+| `query_unsupported` | keyword not retrieved | capped when an original query has an independent refusal. A judge's `not_plain` decision has no cap (1254). | `query_unsupported` when capped |
 | `keyword_limit_exceeded` | top-k kept | not capped | `keyword_limit_exceeded` |
 | Prompt already contains an index token | references dropped | capped | `prompt_image_index_conflict` |
 | Enhancement rejected / VLM failure | plain prompt | not capped | cause (`requirement_dropped`, ...) |

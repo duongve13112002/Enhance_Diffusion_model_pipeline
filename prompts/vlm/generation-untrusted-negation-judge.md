@@ -4,6 +4,8 @@ Code-owned template `generation_untrusted_negation_judge_v01` in `src/image_corr
 
 Runs once per generation job whose planner ledger is untrusted, after the prompt segments are cut and before the knowledge-service call, when `untrusted_ledger.mode` is `on`. One text-only call (no image) covers every segment (at most `untrusted_ledger.max_keywords`) through the reference-verifier VLM. The reply is strict JSON, `{request_sha256, verdicts: [{id, verdict}]}`, with one verdict per listed id and the digest copied back; anything else is a failed call. `negated` always excludes the segment; `unknown` and a failed call follow `negation_judge.unknown_policy`, except for a negation-exposed segment (`negation_exposed` true: it shares a sentence with a cue-excluded span, so it may continue the negated list "no scallions, onions, or lime"), which is requested only on an explicit `affirmed` under either policy.
 
+Decision 1254 records `not_plain` and omits that query from reference search. The verdict itself adds no cap.
+
 ## System text V01 (`generation_untrusted_negation_judge_v01`, sha256 `25dfc2638daed6b3a5642ce629ef5c58f51d52b2de252cdc2d8dd442d9747de0`)
 
 ```text

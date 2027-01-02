@@ -32,6 +32,7 @@ from hypothesis import strategies as st
 import image_correction.auto_reference_execution as execution_module
 import image_correction.correction_pipeline as pipeline_module
 from image_correction.audit_plan import EditOperationKind
+from image_correction.auto_reference_audit import run_identity_judgement
 from image_correction.auto_reference_execution import finalize_auto_reference_result
 from image_correction.correction_composition import PipelineTechnicalVerifier
 from image_correction.correction_jobs import (
@@ -58,6 +59,7 @@ from image_correction.reference_downscale import ReferenceCap
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from tests.support.source_root import source_root
 from tests.unit.auto_reference_doubles import ScriptedJudge
+from tests.unit.test_auto_reference_audit import CANDIDATE, _items
 from tests.unit.test_auto_reference_execution import Stored, _prepare, _resolved, _support
 from tests.unit.test_auto_reference_revocation import revoke
 from tests.unit.test_auto_references import _passed
@@ -515,9 +517,6 @@ def test_identity_split_calls_stop_once_a_revocation_commits(
 
 
 def test_lost_authority_ends_the_identity_judgement() -> None:
-    from image_correction.auto_reference_audit import run_identity_judgement
-    from tests.unit.test_auto_reference_audit import CANDIDATE, _items
-
     calls: list[str] = []
 
     def judge(**kwargs: Any) -> tuple[str, str]:

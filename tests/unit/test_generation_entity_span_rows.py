@@ -18,6 +18,7 @@ from image_correction import generation_keywords
 from image_correction.config import GenerationRetrievalSettings
 from image_correction.generation_retrieval import (
     GenerationKeywordSet,
+    build_generation_keyword_set,
     build_retrieval_request,
     keyword_decisions,
 )
@@ -32,7 +33,7 @@ from image_correction.requirement_ledger import (
 )
 from tests.support.generation_prose import Item, prose_ledger
 from tests.unit.test_generation_polarity_admission import _judge, _runtime
-from tests.unit.test_generation_retrieval import retrieval_settings
+from tests.unit.test_generation_retrieval import PLANNER, retrieval_settings
 from tests.unit.test_generation_retrieval_attacks import _set
 from tests.unit.test_generation_untrusted_keywords import PHO, judge_replying
 
@@ -231,6 +232,7 @@ def test_affirmed_parent_refuses_its_unconfirmed_entity(entity_verdict: str, cod
     assert after.requested == ()
     (decision,) = keyword_decisions(after)
     assert decision.code == code
+    assert after.cap_reasons == (() if entity_verdict == "not_plain" else ("query_unsupported",))
 
 
 @given(st.sampled_from(["éclair", "phở bò", "蓝灯", "лампа"]), st.booleans())
@@ -277,20 +279,89 @@ def test_binding_mutations_never_add_an_entity_request(change: str) -> None:
 
 
 @pytest.mark.parametrize("whole_query", ["lamp", "lamp tall"])
+@pytest.mark.parametrize("original_supported", [True, False])
 def test_entity_row_deduplication_keeps_the_existing_affirmed_composed_keyword(
-    whole_query: str,
+    whole_query: str, original_supported: bool
 ) -> None:
     prompt = "lamp bright"
     original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
     keywords = _set(original, ledger)
     broad = keywords.keywords[0]
     whole = replace(broad, keyword_id="G2", query=whole_query, entity_span_query=None)
+    if not original_supported:
+        broad = replace(broad, status="query_unsupported")
     keywords = replace(keywords, keywords=(broad, whole))
     after, _, _ = _read(
         prompt, keywords, lambda text: "not_plain" if text == prompt else "affirmed"
     )
     assert [item.keyword_id for item in after.requested] == ["G2"]
-    assert keyword_decisions(after)[0].code == "entity_span_duplicate"
+    assert keyword_decisions(after)[0].code == (
+        "judge_not_plain" if original_supported else "entity_span_duplicate"
+    )
+    assert after.cap_reasons == (() if original_supported else ("query_unsupported",))
+
+
+@pytest.mark.parametrize("refusal_code", ["text_too_long", "query_binding_unsupported"])
+@pytest.mark.parametrize("verdict", ["not_plain", "negated", "unknown", "affirmed"])
+@pytest.mark.parametrize("form", ["direct", "alternate", "duplicate"])
+def test_independently_refused_query_retains_its_cap_when_the_entity_is_not_plain(
+    refusal_code: str, verdict: str, form: str
+) -> None:
+    entity = "Một bát phở bò"
+    prompt = f"{entity} rất rất dài"
+    original, ledger = prose_ledger(
+        prompt, [("entity", entity, []), ("attribute", "rất rất", [0]), ("attribute", "dài", [0])]
+    )
+    binding = refusal_code == "query_binding_unsupported"
+    keywords = build_generation_keyword_set(
+        ledger,
+        original=original,
+        planner_settings=PLANNER.model_copy(update={"max_stated_items": 1}) if binding else PLANNER,
+        settings=retrieval_settings(max_keyword_characters=128 if binding else 16),
+    )
+    (item,) = keywords.keywords
+    assert item.status == "query_unsupported" and item.refusal_code == refusal_code
+    assert item.entity_span_query == entity
+    if form == "direct":
+        direct = replace(item, entity_span_query=None, entity_span=None)
+        keywords = replace(keywords, keywords=(direct,))
+        after, _, calls = _read(prompt, keywords, verdict)
+        assert calls == [] and after.requested == ()
+        assert after.cap_reasons == ("query_unsupported",)
+        assert keyword_decisions(after)[0].code == refusal_code
+        return
+    if form == "duplicate":
+        sibling = replace(
+            item,
+            keyword_id="G2",
+            status="request",
+            query=entity,
+            refusal_code=None,
+            entity_span_query=None,
+            entity_span=None,
+        )
+        keywords = replace(keywords, keywords=(item, sibling))
+
+    def verdicts(reply: dict[str, Any]) -> dict[str, Any]:
+        reply["verdicts"][0]["verdict"] = verdict
+        return reply
+
+    after, record, _ = _read(prompt, keywords, "affirmed", mutate=verdicts)
+    assert record["judge"]["verdicts"][f"entity:{item.keyword_id}"] == verdict
+    salvaged = verdict == "affirmed" and form == "alternate"
+    expected_requests = [item.keyword_id] if salvaged else []
+    if form == "duplicate":
+        expected_requests = ["G2"]
+    assert [row.keyword_id for row in after.requested] == expected_requests
+    assert after.cap_reasons == (() if salvaged else ("query_unsupported",))
+    if not salvaged:
+        codes = {
+            "not_plain": refusal_code,
+            "negated": "entity_span_negated",
+            "unknown": "entity_span_duplicate" if form == "duplicate" else "entity_span_unknown",
+            "affirmed": "entity_span_duplicate",
+        }
+        assert keyword_decisions(after)[0].code == codes[verdict]
 
 
 def test_refused_composed_keyword_does_not_reserve_a_duplicate_slot() -> None:

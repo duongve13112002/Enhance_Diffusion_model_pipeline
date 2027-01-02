@@ -44,7 +44,11 @@ from image_correction.config import (
     GenerationRetrievalSettings,
     RequirementPlannerSettings,
 )
-from image_correction.generation_keyword_evidence import KeywordDecision
+from image_correction.generation_keyword_evidence import (
+    ENTITY_SPAN_NOT_PLAIN,
+    JUDGE_NOT_PLAIN,
+    KeywordDecision,
+)
 from image_correction.generation_keyword_gate import KeywordGate
 from image_correction.generation_keywords import (
     NegationScopeUnprovenError,
@@ -199,7 +203,9 @@ class GenerationKeywordSet:
         ):
             reasons.add("negation_scope_unproven")
         if any(
-            item.source == "original" and item.status == "query_unsupported"
+            item.source == "original"
+            and item.status == "query_unsupported"
+            and item.refusal_code not in (JUDGE_NOT_PLAIN, ENTITY_SPAN_NOT_PLAIN)
             for item in self.keywords
         ):
             reasons.add("query_unsupported")

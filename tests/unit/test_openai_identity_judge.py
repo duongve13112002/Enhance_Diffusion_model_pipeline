@@ -21,6 +21,8 @@ from pydantic import ValidationError
 from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.auto_reference_audit import (
     AUTO_REFERENCE_IDENTITY_TEMPLATE_ID,
+    STORE_REFERENCE_IDENTITY_TEMPLATE_ID,
+    STORE_REFERENCE_IDENTITY_TEMPLATE_SHA256,
     identity_request,
 )
 from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings, load_profile_yaml
@@ -585,9 +587,11 @@ def test_identity_parser_only_accepts_unique_rows_in_its_bound_roster(
             validator({"verdicts": entries})
 
 
+@pytest.mark.parametrize("changed", ["image", "origin"])
 def test_changed_roster_is_refused_before_credential_or_send(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    changed: str,
 ) -> None:
     import image_correction.auto_reference_audit as audit
 
@@ -597,15 +601,24 @@ def test_changed_roster_is_refused_before_credential_or_send(
 
     def replaced(judge, **kwargs):
         def swapped(**call):
-            anchor, reference = call["images"]
-            call["images"] = (anchor, _attachment(reference.label, refs()[1].image))
+            if changed == "image":
+                anchor, reference = call["images"]
+                call["images"] = (anchor, _attachment(reference.label, refs()[1].image))
+            else:
+                payload = json.loads(call["user_text"])
+                row = payload["keywords"][0]
+                row["store_reference"] = not row["store_reference"]
+                call["user_text"] = json.dumps(
+                    payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                )
             return judge(**call)
 
         return run(swapped, **kwargs)
 
     monkeypatch.setattr(audit, "_run", replaced)
     candidate = generation_candidate()
-    result = identity(bind(route, candidate), candidate)
+    references = (replace(refs()[0], store_reference=True), refs()[1])
+    result = identity(bind(route, candidate), candidate, references=references)
     assert [row.verdict for row in result.items] == ["unknown", "unknown"], (
         "the changed roster obtained a verdict"
     )
@@ -843,15 +856,17 @@ def test_openai_identity_stops_at_the_parent_limit_shared_with_another_role(
     assert other.reservations(JOB_ID) == 1
 
 
+@pytest.mark.parametrize("from_store", [False, True])
 def test_openai_identity_sends_two_ordered_references_in_one_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, from_store: bool
 ) -> None:
     raw = identity_profile(screening="openai")
     raw["generation_pipeline"]["acceptance"]["max_identity_references_per_call"] = 2
     route, _ = compose(tmp_path, monkeypatch, raw)
     sent = mock_sdk(monkeypatch, [answer])
     candidate = generation_candidate()
-    evidence = identity(bind(route, candidate), candidate, per_call=2)
+    references = (replace(refs()[0], store_reference=from_store), refs()[1])
+    evidence = identity(bind(route, candidate), candidate, per_call=2, references=references)
     assert [item.verdict for item in evidence.items] == ["match", "match"]
     assert len(sent) == route.owned_call._provider._ledger.reservations(JOB_ID) == 1
     assert pictures(sent[0], chat=False) == [
@@ -859,6 +874,42 @@ def test_openai_identity_sends_two_ordered_references_in_one_call(
         ("REFERENCE:REF1", refs()[0].image.data),
         ("REFERENCE:REF2", refs()[1].image.data),
     ]
+    parts = user_parts(sent[0], chat=False)
+    assert isinstance(parts, list)
+    keywords = json.loads(parts[0]["text"])["keywords"]
+    if from_store:
+        assert [row["store_reference"] for row in keywords] == [True, False]
+        assert "same kind of item as the reference image" in sent[0]["instructions"]
+        assert evidence.template_sha256 == STORE_REFERENCE_IDENTITY_TEMPLATE_SHA256
+    else:
+        assert all("store_reference" not in row for row in keywords)
+        assert "identity, design and distinguishing details" in sent[0]["instructions"]
+
+
+@pytest.mark.parametrize("value", [None, "true", 1])
+def test_store_identity_codec_refuses_missing_or_invalid_provenance(value: object) -> None:
+    pipeline = SimpleNamespace(acceptance=SimpleNamespace(max_identity_references_per_call=1))
+    codec = IdentityCodec(SimpleNamespace(generation_pipeline=pipeline))
+    admission = CallAdmission(role=IDENTITY_STAGE, mode="generate", original_sha256=digest(PROMPT))
+    system, text, schema = identity_request([("k1", "item", ())], store_ids={"k1"})
+    payload = json.loads(text)
+    if value is None:
+        del payload["keywords"][0]["store_reference"]
+    else:
+        payload["keywords"][0]["store_reference"] = value
+    request = ProviderRequest(
+        "call",
+        STORE_REFERENCE_IDENTITY_TEMPLATE_ID,
+        system,
+        json.dumps(payload),
+        schema,
+        (
+            ProviderImage("CANDIDATE", "image/png", b"fixture"),
+            ProviderImage("REFERENCE:REF1", "image/png", b"fixture"),
+        ),
+    )
+    with pytest.raises(ValueError, match="invalid identity reference provenance"):
+        codec(request, admission)
 
 
 def test_openai_identity_does_not_send_a_guarded_automatic_picture(

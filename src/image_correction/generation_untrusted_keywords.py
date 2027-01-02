@@ -20,6 +20,7 @@ from image_correction.audit_plan import RequirementKind
 from image_correction.concept_mentions import WINDOW_LIMIT_EXCEEDED, normalize_query, word_windows
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationRetrievalSettings
+from image_correction.generation_keyword_evidence import ENTITY_SPAN_NOT_PLAIN, JUDGE_NOT_PLAIN
 from image_correction.generation_keyword_gate import (
     generation_subject_is_safe,
     generation_subject_refusal,
@@ -112,11 +113,11 @@ UnknownPolicy = Literal["exclude", "retrieve_unverified"]
 JUDGE_VERDICTS: Final = ("affirmed", "negated", "not_plain", "unknown")
 _ENTITY_REFUSAL_BY_VERDICT: Final[Mapping[JudgeVerdict | None, str]] = {
     "negated": "entity_span_negated",
-    "not_plain": "entity_span_not_plain",
+    "not_plain": ENTITY_SPAN_NOT_PLAIN,
     "unknown": "entity_span_unknown",
     None: "entity_span_unknown",
 }
-# Protocol-bound status of a segment the judge called not plain: never requested, capped.
+# Protocol-bound status of a refused query. The specific reason governs the job cap.
 NOT_PLAIN_STATUS: Final[KeywordStatus] = "query_unsupported"
 # Protocol-bound: the marks a roster-subject word may hold besides letters (hyphen, apostrophe,
 # right single quotation mark).
@@ -649,7 +650,8 @@ def apply_judgement(
 
     ``affirmed`` keeps the segment requested when its entity row, if sent, is also affirmed.
     ``negated`` excludes it (no cap); ``not_plain``
-    keeps it as ``query_unsupported`` (never requested, the job is capped); ``unknown`` and a
+    records an unsupported query without a job cap for that verdict. An affirmed entity
+    alternative can still be requested under its own binding. ``unknown`` and a
     failed call follow ``unknown_policy``: ``exclude`` drops the segment with the reason
     ``negation_scope_unproven`` (capped), ``retrieve_unverified`` keeps it and caps the job. A
     negation-exposed segment (``exposed``) is never kept without an ``affirmed`` verdict, under
@@ -735,6 +737,9 @@ def apply_judgement(
                     )
                 )
             else:
+                # A non-plain alternative cannot clear the composed query's independent refusal.
+                if entity_refusals[item.keyword_id] == ENTITY_SPAN_NOT_PLAIN:
+                    cause = item.refusal_code
                 keywords.append(
                     replace(item, refusal_code=cause, entity_span_query=None, entity_span=None)
                 )
@@ -759,19 +764,17 @@ def apply_judgement(
             entity_span = item.entity_span if item.entity_span is not None else item.source_span
             location = (item.source, item.source_span)
             entity_location = (item.source, entity_span)
-            code = "judge_not_plain"
+            code = JUDGE_NOT_PLAIN
             if entity is not None:
                 if entity_refusal is not None:
                     code = entity_refusal
                 elif entity in denied_texts:
                     code = _ENTITY_REFUSAL_BY_VERDICT["negated"]
-                elif (
+                elif not (
                     location in occupied_spans
                     or entity_location in occupied_spans
                     or entity in occupied_texts
                 ):
-                    code = "entity_span_duplicate"
-                else:
                     occupied_spans.add(location)
                     occupied_spans.add(entity_location)
                     occupied_texts.add(entity)

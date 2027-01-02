@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,7 +36,7 @@ from image_correction.generation_request_images import EditSourceEnvelope
 from image_correction.references import BindingStrength, ReferenceRole
 from image_correction.variant_selection import VariantReading
 from tests.unit.auto_reference_doubles import Ref
-from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
+from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, ScriptedJudge
 from tests.unit.generation_pipeline_doubles import (
     ScriptedStages,
     build_store,
@@ -296,28 +297,49 @@ async def test_user_references_lead_the_send_and_the_output_follows_the_first(
     await service.aclose()
 
 
+@pytest.mark.parametrize("roster", ["one_user", "two_users_mixed", "two_users_all_shared"])
 @pytest.mark.asyncio
-async def test_a_user_reference_equal_to_a_retrieved_blob_is_sent_once_per_row(
-    tmp_path: Path,
+async def test_shared_reference_bytes_are_sent_once_per_row_and_judged_as_user_owned(
+    tmp_path: Path, roster: str
 ) -> None:
     keyword_set = _keyword_set(PAIR)
     cat, hat = (item.requirement_id for item in keyword_set.keywords)
+    hat_image = png(*USER_SIDE, (5, 5, 200))
     refs = {
         cat: [Ref("cat-1", raw=0.9, width=USER_SIDE[0], height=USER_SIDE[1], data=USER)],
-        hat: [Ref("hat-1", raw=0.85)],
+        hat: [Ref("hat-1", raw=0.85, width=USER_SIDE[0], height=USER_SIDE[1], data=hat_image)],
     }
+    users: tuple[bytes, ...] = (USER,)
+    if roster == "two_users_mixed":
+        users += (png(*USER_SIDE, (5, 200, 5)),)
+    elif roster == "two_users_all_shared":
+        users += (hat_image,)
     settings, stages, _kb = retrieval_setup(refs)
     stages.reference_family = "qwen_image"
+    judge = ScriptedJudge()
+    stages.judge = judge
     service, _, _ = dated(tmp_path, settings, stages)
-    job = await finish(
-        service,
-        GenerationSubmission(service._stages.plan_text, n=1, user_references=(image(USER),)),
-        (USER,),
-    )
+    try:
+        job = await finish(
+            service,
+            GenerationSubmission(PAIR, n=1, user_references=tuple(map(image, users))),
+            users,
+        )
+    finally:
+        await service.aclose()
     assert job.state is State.COMPLETED, job.record
     _call, _prompt, sent = stages.calls["generate_args"][0]
-    assert sent.count(USER) == 2 and sent[0] == USER
-    await service.aclose()
+    assert sent == (*users, USER, hat_image)
+    flags = {}
+    for call in judge.calls:
+        rows = json.loads(call["user_text"])["keywords"]
+        for row, attachment in zip(rows, call["images"][1:], strict=True):
+            flags[attachment.sha256] = row.get("store_reference")
+    assert flags == (
+        {sha(USER): None, sha(hat_image): None}
+        if roster == "two_users_all_shared"
+        else {sha(USER): False, sha(hat_image): True}
+    )
 
 
 @pytest.mark.asyncio

@@ -208,7 +208,7 @@ _TIERS: dict[FinalResultStatus, VerdictTier] = {
 
 @dataclass(frozen=True, slots=True)
 class GenerationReferenceItem:
-    """One retrieved reference a candidate must keep the identity of.
+    """One reference bound to requirements the candidate must satisfy.
 
     ``keyword_id`` is the call-local identity discriminator of the judgement,
     ``description`` the keyword text and ``requirement_ids`` the original-ledger
@@ -220,6 +220,7 @@ class GenerationReferenceItem:
     image: ImagePayload | AutomaticReferenceImage
     requirement_ids: tuple[str, ...]
     stated_attributes: tuple[str, ...] = ()
+    store_reference: bool = False
 
     def __post_init__(self) -> None:
         if (
@@ -231,6 +232,7 @@ class GenerationReferenceItem:
             or not isinstance(self.requirement_ids, tuple)
             or not self.requirement_ids
             or not isinstance(self.stated_attributes, tuple)
+            or type(self.store_reference) is not bool
         ):
             raise GenerationAcceptanceError("reference_item_invalid")
 
@@ -1543,6 +1545,7 @@ def judge_reference_identity(
             description=item.description,
             reference=_attachment(f"REF{position}", item.image),
             stated_attributes=item.stated_attributes,
+            store_reference=item.store_reference,
         )
         for position, item in enumerate(references, 1)
     )

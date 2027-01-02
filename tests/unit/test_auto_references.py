@@ -965,6 +965,8 @@ def test_a_confirmed_identity_keeps_the_pass_and_binds_the_record() -> None:
         "K2": "match",
     }
     call = judge.calls[0]
+    assert "same kind of item as the reference image" in call["system_text"]
+    assert all(row["store_reference"] is True for row in call["payload"]["keywords"])
     assert [image.label for image in call["images"]] == [
         "CANDIDATE",
         "REFERENCE K1",
@@ -1221,17 +1223,14 @@ def labelled_identity_materializer(monkeypatch):
 
     Real accessor/registry behavior is covered in execution/one-door tests.
     """
-    from image_correction.auto_reference_audit import JudgedItem
-    from image_correction.auto_references import DeferredIdentityItem, inline_reference
+    from image_correction import auto_references
+    from image_correction.auto_reference_access import AutomaticReferenceImage
 
-    def judged_item(item):
-        return JudgedItem(
-            keyword_id=item.keyword_id,
-            description=item.description,
-            reference=inline_reference(
-                item.entry, BUILT.blobs[item.image.blob.sha256], keyword_id=item.keyword_id
-            ),
-            stated_attributes=item.stated_attributes,
-        )
+    inline_reference = auto_references.inline_reference
 
-    monkeypatch.setattr(DeferredIdentityItem, "judged_item", judged_item)
+    def materialize(entry, data, *, keyword_id):
+        if isinstance(data, AutomaticReferenceImage):
+            data = BUILT.blobs[data.blob.sha256]
+        return inline_reference(entry, data, keyword_id=keyword_id)
+
+    monkeypatch.setattr(auto_references, "inline_reference", materialize)

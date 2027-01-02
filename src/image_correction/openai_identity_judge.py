@@ -11,10 +11,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from .auto_reference_audit import (
-    AUTO_REFERENCE_IDENTITY_TEMPLATE_ID,
     IDENTITY_VERDICTS,
+    STORE_REFERENCE_FIELD,
+    STORE_REFERENCE_IDENTITY_TEMPLATE_ID,
     _parse,
     identity_request,
+    identity_template_id,
 )
 from .claude_reference_verifier import CANDIDATE_LABEL
 from .generation_reference_verification import ReferenceVerifierError, VerifierReply
@@ -86,6 +88,9 @@ class IdentityCodec:
         keywords = payload.get("keywords")
         if not isinstance(keywords, list) or not 0 < len(keywords) <= self._max_references:
             raise ValueError("invalid identity roster size")
+        store_ids: set[str] | None = (
+            set() if request.prompt_revision == STORE_REFERENCE_IDENTITY_TEMPLATE_ID else None
+        )
         rows: list[tuple[str, str, list[str]]] = []
         for row in keywords:
             if not isinstance(row, dict):
@@ -101,9 +106,15 @@ class IdentityCodec:
                 or any(type(item) is not str for item in attributes)
             ):
                 raise ValueError("invalid identity keyword")
+            if store_ids is not None:
+                store_reference = row.get(STORE_REFERENCE_FIELD)
+                if type(store_reference) is not bool:
+                    raise ValueError("invalid identity reference provenance")
+                if store_reference:
+                    store_ids.add(keyword_id)
             rows.append((keyword_id, description, attributes))
         ids = [row[0] for row in rows]
-        system, text, schema = identity_request(rows)
+        system, text, schema = identity_request(rows, store_ids=store_ids)
         if text != request.user_text or len(set(ids)) != len(ids):
             raise ValueError("OpenAI identity payload differs from the stage roster")
         if len(request.images) != 1 + len(ids):
@@ -118,7 +129,7 @@ class IdentityCodec:
             if _parse(_text(reply), ids, IDENTITY_VERDICTS) is None:
                 raise ValueError("invalid identity verdicts")
 
-        return StageContract(AUTO_REFERENCE_IDENTITY_TEMPLATE_ID, system, schema, labels, validate)
+        return StageContract(identity_template_id(system), system, schema, labels, validate)
 
 
 class OpenAIIdentityJudge:
@@ -226,7 +237,7 @@ class OpenAIIdentityJudge:
         reply = await provider.complete(
             ProviderRequest(
                 logical_id,
-                AUTO_REFERENCE_IDENTITY_TEMPLATE_ID,
+                identity_template_id(system_text),
                 system_text,
                 user_text,
                 dict(response_schema),

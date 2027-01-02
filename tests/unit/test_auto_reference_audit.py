@@ -8,19 +8,25 @@ from __future__ import annotations
 import hashlib
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from image_correction.auto_reference_audit import (
     AUTO_REFERENCE_AUDIT_TEMPLATE_SHA256,
     AUTO_REFERENCE_IDENTITY_TEMPLATE_SHA256,
+    STORE_REFERENCE_IDENTITY_TEMPLATE_ID,
+    STORE_REFERENCE_IDENTITY_TEMPLATE_SHA256,
     JudgeCallable,
     JudgedItem,
     JudgementRun,
     JudgeReply,
     JudgeReplyError,
+    identity_template_id,
     inline_judgement,
     qwen_inline_judge,
     run_identity_judgement,
@@ -172,6 +178,60 @@ def test_an_omitted_keyword_is_never_a_pass_fail_03() -> None:
     )
     assert dict(identity.verdicts) == {"K1": "match", "K2": "unknown"}
     assert identity.template_sha256 == AUTO_REFERENCE_IDENTITY_TEMPLATE_SHA256
+
+
+@given(st.lists(st.booleans(), min_size=1, max_size=5))
+def test_identity_uses_the_recorded_reference_origin_without_reordering_batches(
+    store_references: list[bool],
+) -> None:
+    items = tuple(
+        replace(item, store_reference=from_store)
+        for item, from_store in zip(_items(len(store_references)), store_references, strict=True)
+    )
+    judge = ScriptedJudge(default="mismatch")
+    run = run_identity_judgement(
+        judge,
+        candidate=CANDIDATE,
+        items=items,
+        max_references_per_call=2,
+        max_extra_calls=1,
+        owner_run_id="job-1.identity",
+    )
+    assert run.template_sha256 == (
+        STORE_REFERENCE_IDENTITY_TEMPLATE_SHA256
+        if any(store_references)
+        else AUTO_REFERENCE_IDENTITY_TEMPLATE_SHA256
+    )
+    keywords = [row for call in judge.calls for row in call["payload"]["keywords"]]
+    assert [row["keyword_id"] for row in keywords] == [item.keyword_id for item in items[:4]]
+    assert tuple(image for call in judge.calls for image in call["images"][1:]) == tuple(
+        item.reference for item in items[:4]
+    )
+    if any(store_references):
+        assert [row["store_reference"] for row in keywords] == store_references[:4]
+        assert all(
+            identity_template_id(call["system_text"]) == STORE_REFERENCE_IDENTITY_TEMPLATE_ID
+            and "same kind of item as the reference image with every stated attribute"
+            in call["system_text"]
+            for call in judge.calls
+        )
+    else:
+        assert all("store_reference" not in row for row in keywords)
+    assert all(
+        "identity, design and distinguishing details" in call["system_text"] for call in judge.calls
+    )
+    assert list(run.verdicts.values()) == ["mismatch"] * len(items[:4]) + ["unknown"] * len(
+        items[4:]
+    )
+
+
+def test_identity_template_digest_pins() -> None:
+    assert AUTO_REFERENCE_IDENTITY_TEMPLATE_SHA256 == (
+        "9dcbd5517525c0e58a27442fa74678102aa240aba74846eb283090e7e9dfd3b6"
+    )
+    assert STORE_REFERENCE_IDENTITY_TEMPLATE_SHA256 == (
+        "1f48556a2ccfa2b058e47fcfb6b8e04f30920899f493ef15aa1c58356fd58428"
+    )
 
 
 @pytest.mark.parametrize(

@@ -50,6 +50,7 @@
 - [Typed audit intent and edit provenance](R3-typed-audit-handoff.md) explains the trusted ledger handoff, replacement preservation and audit-only report attribution. Verification uses CPU contracts and redacted replay. Live quality and latency are unmeasured.
 
 - [Generation keyword admission evidence](../generation-pipeline.md#zero-reference-retrieval-evidence-s25-r-261-r-267) documents the trusted entity-span reader and the S25 no-request proof. Use it to distinguish query refusal from an empty knowledge result. Verified with source inspection and labelled CPU doubles. Live recall and latency are unmeasured.
+- [Reference identity questions](../../prompts/vlm/reference-identity.md) documents the provenance and template digest used when comparing a delivered candidate with a reference. Source inspection and CPU contract coverage. Live judge accuracy is unmeasured.
 
 - [R3 UI plan and verdict details](R3-ui-plan-verdicts.md) records decisions 574 and 575, the batch evidence binding and the CPU/live verification scope.
 - [Nested-agent shell admission](R3-nested-agent-admission.md) covers decision 772 profile grammars, including agy PowerShell dev and test admission (R-267). Use it to configure guards and interpret the offline contract checks.

@@ -531,13 +531,14 @@ class DeferredIdentityItem:
     image: AutomaticReferenceImage
     stated_attributes: tuple[str, ...]
 
-    def judged_item(self) -> JudgedItem:
+    def judged_item(self, user_reference_digests: frozenset[str]) -> JudgedItem:
         """The judge's item over the carrier; the bytes are released only at the call."""
         return JudgedItem(
             keyword_id=self.keyword_id,
             description=self.description,
             reference=inline_reference(self.entry, self.image, keyword_id=self.keyword_id),
             stated_attributes=self.stated_attributes,
+            store_reference=self.entry.blob.blob_id not in user_reference_digests,
         )
 
 
@@ -1264,6 +1265,7 @@ def finalize_result(
     remaining_seconds: Callable[[], float],
     record_replies: Callable[[tuple[JudgeReply, ...]], None],
     verification_only: bool = False,
+    user_reference_digests: frozenset[str] = frozenset(),
 ) -> CorrectionPipelineResult:
     """Attach the route record; judge identity on a PASSED candidate; cap gaps.
 
@@ -1301,7 +1303,9 @@ def finalize_result(
             run = run_identity_judgement(
                 judge,
                 candidate=delivered,
-                items=tuple(item.judged_item() for item in prepared.identity_items),
+                items=tuple(
+                    item.judged_item(user_reference_digests) for item in prepared.identity_items
+                ),
                 max_references_per_call=max_identity_reference_images,
                 max_extra_calls=max_extra_calls,
                 owner_run_id=owner_run_id,

@@ -26,7 +26,7 @@ import hashlib
 import re
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Protocol
@@ -259,6 +259,7 @@ class BoundIdentityJudge:
         items: Sequence[JudgedItem],
         per_call: int,
         max_extra_calls: int | None,
+        store_ids: Set[str] | None,
     ) -> JudgeCallable:
         """Bind the exact acceptance roster before the judgement driver renders a request."""
 
@@ -273,7 +274,8 @@ class BoundIdentityJudge:
         for start in starts:
             group = items[start : start + per_call]
             system, text, schema = identity_request(
-                [(item.keyword_id, item.description, item.stated_attributes) for item in group]
+                [(item.keyword_id, item.description, item.stated_attributes) for item in group],
+                store_ids=store_ids,
             )
             batches[text] = (system, schema, (candidate, *(item.reference for item in group)))
         return partial(self, roster=_CandidateRoster(owner_run_id, batches))

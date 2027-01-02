@@ -80,7 +80,14 @@ from tests.registry_authority_fixtures import (
     review_context as untyped_review_context,
 )
 from tests.support.model_text import fixture_plan_reading
-from tests.unit.auto_reference_doubles import NOW, BuiltBundle, Ref, ScriptedJudge, build_bundle
+from tests.unit.auto_reference_doubles import (
+    NOW,
+    BuiltBundle,
+    Ref,
+    ScriptedJudge,
+    build_bundle,
+    png,
+)
 from tests.unit.auto_reference_placement_fixture import addition_fixture, attested_addition_store
 from tests.unit.test_auto_reference_stage import _references
 from tests.unit.test_auto_references import _passed
@@ -890,6 +897,52 @@ def test_finalize_applies_the_configured_identity_bound(tmp_path: Path) -> None:
 
 def _raise_timeout() -> None:
     raise TimeoutError("labelled injected judge timeout")
+
+
+@pytest.mark.parametrize("uploads", ["unrelated", "shared", "shared_and_unrelated"])
+def test_finalize_gives_a_retrieved_user_upload_the_exact_identity_question(
+    tmp_path: Path, uploads: str
+) -> None:
+    support = _support()
+    stored = Stored(tmp_path, support)
+    resolved = _resolved()
+    _, prepared = _prepare(stored, support, resolved)
+    (item,) = prepared.identity_items
+    shared = stored.built.blobs[item.entry.blob.blob_id]
+    unrelated = png(99, 4, 3)
+    images = {
+        "unrelated": (unrelated,),
+        "shared": (shared,),
+        "shared_and_unrelated": (shared, unrelated),
+    }[uploads]
+    for data in images:
+        stored.store.add_artifact(
+            support.job_id, CorrectionArtifactKind.USER_REFERENCE_IMAGE, "image/png", data
+        )
+
+    # A route can omit optional uploads. Identity still consults the job's uploaded originals.
+    assert not support.user_references
+    judge = ScriptedJudge(default="match")
+    finalize_auto_reference_result(
+        _passed(),
+        prepared,
+        registry=stored.registry,
+        authorization=stored.authorization,
+        resolved=resolved,
+        support=support,
+        judge=judge,
+        owner_run_id="job-1.auto-reference-identity",
+        deadline_monotonic=float("inf"),
+    )
+    (call,) = judge.calls
+    (_, reference) = call["images"]
+    assert reference.sha256 == item.entry.blob.blob_id
+    (row,) = call["payload"]["keywords"]
+    if uploads == "unrelated":
+        assert row["store_reference"] is True
+    else:
+        assert "store_reference" not in row
+        assert "identity, design and distinguishing details" in call["system_text"]
 
 
 @pytest.mark.parametrize(

@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Final
 
 NO_REQUESTABLE_KEYWORDS: Final = "no_requestable_keywords"
+JUDGE_NOT_PLAIN: Final = "judge_not_plain"
+ENTITY_SPAN_NOT_PLAIN: Final = "entity_span_not_plain"
 _DECISION_VERSION: Final = "1"
 ZERO_RESOLUTION_VERSION: Final = "2"
 _SHA256: Final = re.compile(r"[0-9a-f]{64}")
@@ -34,10 +36,10 @@ _CODES: Final = {
             "negated_in_original",
         }
     ),
-    "judge": frozenset({"judge_not_plain", "negated_by_judge", "judge_unknown", "judge_failed"}),
+    "judge": frozenset({JUDGE_NOT_PLAIN, "negated_by_judge", "judge_unknown", "judge_failed"}),
     "entity_span": frozenset(
         {
-            "entity_span_not_plain",
+            ENTITY_SPAN_NOT_PLAIN,
             "entity_span_unknown",
             "entity_span_negated",
             "entity_span_duplicate",

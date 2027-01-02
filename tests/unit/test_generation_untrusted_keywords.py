@@ -251,7 +251,9 @@ def test_numeric_text_is_preserved_and_the_model_decides_its_meaning() -> None:
     spelled = "two bowls of pho"
     plan = plan_of(spelled)
     final = settle(plan, run_judge(plan, spelled, judge_replying("not_plain")))
-    assert final.requested == () and "query_unsupported" in final.cap_reasons
+    assert final.requested == () and final.cap_reasons == ()
+    (refused,) = final.keywords
+    assert refused.status == "query_unsupported" and refused.refusal_code == "judge_not_plain"
 
 
 def test_mixed_scripts_reach_the_model_without_a_shape_veto() -> None:
@@ -368,7 +370,9 @@ def test_an_unknown_verdict_requests_nothing_under_either_policy_and_always_caps
 
 def test_a_negated_verdict_excludes_under_every_policy() -> None:
     for policy in ("exclude", "retrieve_unverified"):
-        assert judged("a red cat", "negated", policy)[2].requested == ()
+        final = judged("a red cat", "negated", policy)[2]
+        assert final.requested == () and final.cap_reasons == ()
+        assert [item.reason for item in final.excluded] == ["negated_by_judge"]
 
 
 def reply_defects() -> list[tuple[str, Callable[[dict[str, Any]], Any]]]:

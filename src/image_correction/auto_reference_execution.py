@@ -39,6 +39,7 @@ from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import EXTRA_VLM_CALLS_UNRESOLVED, ExtraVlmCallsUnresolvedError
 from image_correction.correction_jobs import (
     AutoReferenceRevokedError,
+    CorrectionArtifactKind,
     CorrectionJobStoreError,
     dispatch_auto_reference_use,
     validate_auto_reference_subject,
@@ -291,6 +292,14 @@ def finalize_auto_reference_result(
         extra_call_limit = support.policy.extra_vlm_calls_limit()
     except ExtraVlmCallsUnresolvedError:
         raise AutoReferenceIntegrityError(EXTRA_VLM_CALLS_UNRESOLVED) from None
+    # Use job uploads, including optional images omitted from this editor attempt.
+    user_reference_digests: frozenset[str] = frozenset()
+    if judge is not None and prepared.identity_items:
+        user_reference_digests = frozenset(
+            record.sha256
+            for record in registry.store.artifacts_for_job(authorization.job_id)
+            if record.kind is CorrectionArtifactKind.USER_REFERENCE_IMAGE
+        )
     finalized = dispatch_auto_reference_use(
         use,
         carries_references,
@@ -304,6 +313,7 @@ def finalize_auto_reference_result(
         remaining_seconds=lambda: deadline_monotonic - monotonic(),
         record_replies=record_replies,
         verification_only=verification_only,
+        user_reference_digests=user_reference_digests,
     )
     durations = [seconds for seconds, _ in calls if seconds is not None]
     if not calls or len(durations) != len(calls):
