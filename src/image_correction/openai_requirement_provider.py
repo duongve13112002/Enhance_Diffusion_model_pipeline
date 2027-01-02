@@ -5,13 +5,23 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
+from .audit_receipt import LiveGeneratedSource
 from .claude_escalation import escalation_call_id
 from .openai_planner_schema import planner_payload_from_wire, project_openai_planner_schema
-from .openai_vlm_settings import PLANNER_STAGE, SDK_VERSION, CallAdmission, Mode, StageContract
+from .openai_vlm_settings import (
+    PLANNER_STAGE,
+    SDK_VERSION,
+    CallAdmission,
+    JobKey,
+    Mode,
+    StageContract,
+)
 from .qwen_client import parse_single_json_object
 from .reader_judges import _validate_reader_payload
 from .requirement_ledger import MAX_LEDGER_REQUIREMENTS, PlannerAttemptKind, PlannerAttemptOutcome
@@ -41,13 +51,29 @@ from .vlm_providers import (
 
 if TYPE_CHECKING:
     from .config import ResolvedRuntimeSettings, RuntimeSettings
-    from .openai_vlm_provider import OpenAIVlmProvider
+    from .openai_vlm_provider import OpenAIVlmProvider, StageImage
 
 
 _SYSTEM_SUFFIX: Final = (
     "\nIn the response format, an otherwise omitted field declared nullable must be null. "
     "Preserve all required declarations. An empty array makes a declaration and is not null."
 )
+
+
+PlannerSourceLookup = Callable[[], Awaitable[LiveGeneratedSource | None]]
+_source_lookup: ContextVar[PlannerSourceLookup | None] = ContextVar(
+    "openai_planner_source_lookup", default=None
+)
+
+
+@contextmanager
+def planner_source_authority(lookup: PlannerSourceLookup | None) -> Iterator[None]:
+    """Scope store-owned SOURCE lookup to the planner task, including subsequent attempts."""
+    token = _source_lookup.set(lookup)
+    try:
+        yield
+    finally:
+        _source_lookup.reset(token)
 
 
 def _mode(invocation: RequirementPlanningInvocation) -> Mode:
@@ -341,7 +367,28 @@ class OpenAIRequirementPlannerProvider:
             )
             if refusal is not None:
                 raise ProviderSetupError("OpenAI planner job was not admitted")
-            identity = provider.bind_transfers(job_id=job, produced={})
+            produced: dict[int, StageImage] = {}
+            if provider.awaits_source(invocation.original_prompt.sha256):
+                images = _images(invocation, prompt)
+                lookup = _source_lookup.get()
+                generated = None if not images or lookup is None else await lookup()
+                if generated is None:
+                    raise ProviderSetupError("OpenAI planner SOURCE provenance required")
+                # Imported here so the local and Claude planner lanes, which import this
+                # module only for the source lookup, never load the OpenAI transport.
+                from .openai_vlm_provider import StageImage as _StageImage
+
+                produced[0] = _StageImage(
+                    job,
+                    JobKey(
+                        mode="generate", original_sha256=generated.proof.generation_prompt_sha256
+                    ),
+                    "source",
+                    0,
+                    images[0],
+                    generated_source=generated,
+                )
+            identity = provider.bind_transfers(job_id=job, produced=produced)
             request = planner_stage_request(invocation, prompt, attempt, identity)
             reply = await provider.complete(
                 request,

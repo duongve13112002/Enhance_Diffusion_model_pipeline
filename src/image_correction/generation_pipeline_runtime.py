@@ -1067,14 +1067,17 @@ class ProductionGenerationStages:
                 self._planner_calls_in_flight.add(context.job_id)
         interrupted = False
         try:
-            return await plan_generation_prompt(
-                self._planner,
-                request_id=context.job_id,
-                original_prompt=submission.prompt,
-                allow_cloud=submission.allow_cloud,
-                escalation_job_id=context.job_id,
-                source_image=context.planning_source,
-            )
+            from image_correction.openai_requirement_provider import planner_source_authority
+
+            with planner_source_authority(context.planning_source_lookup):
+                return await plan_generation_prompt(
+                    self._planner,
+                    request_id=context.job_id,
+                    original_prompt=submission.prompt,
+                    allow_cloud=submission.allow_cloud,
+                    escalation_job_id=context.job_id,
+                    source_image=context.planning_source,
+                )
         except asyncio.CancelledError:
             interrupted = True
             raise

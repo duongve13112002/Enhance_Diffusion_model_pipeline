@@ -3,21 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import hashlib
 import json
 import shutil
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction import requirement_runtime
+from image_correction.audit_receipt import GeneratedSourceProof, LiveGeneratedSource
 from image_correction.claude_schema import project_claude_response_schema
-from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings, load_profile_yaml
+from image_correction.config import (
+    ConfigurationError,
+    ResolvedRuntimeSettings,
+    RuntimeSettings,
+    load_profile_yaml,
+    resolve_runtime_settings,
+)
 from image_correction.contracts import PlannerWireRevision
 from image_correction.generation_planning import (
     generation_prompt_envelope,
@@ -28,16 +39,18 @@ from image_correction.openai_planner_schema import project_openai_planner_schema
 from image_correction.openai_requirement_provider import (
     OpenAIRequirementPlannerProvider,
     PlannerCodec,
+    planner_source_authority,
     planner_stage_request,
 )
 from image_correction.openai_vlm_ledger import LedgerError, OpenAILedger
-from image_correction.openai_vlm_provider import OpenAIVlmProvider
+from image_correction.openai_vlm_provider import OpenAIVlmProvider, transfer_receipt
 from image_correction.openai_vlm_settings import (
     PLANNER_STAGE,
     CallAdmission,
     JobGrant,
     Mode,
     OpenAIVlmSettings,
+    RuntimeSlot,
     registered_stage,
     strict_format,
 )
@@ -68,10 +81,16 @@ from image_correction.route_a_reply_capture import ReplyCapture
 from image_correction.secrets import LoadedSecret, SecretLoader, SecretLoadError
 from image_correction.vast_flow_profile import merge_overlay
 from image_correction.vlm_prompts import VlmPromptRenderer
-from image_correction.vlm_providers import JobIdentity, ProviderSetupError, StageBinding
+from image_correction.vlm_providers import (
+    JobIdentity,
+    ProviderImage,
+    ProviderSetupError,
+    StageBinding,
+)
 from scripts import openai_planner_probe
 from tests.config_factories import make_requirement_planner_service
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.test_generation_batch_e1_pipeline import INPUT
 from tests.unit.test_generation_negation_repair import (
     _contextual_reply,
     _inventory,
@@ -113,8 +132,9 @@ def _output(text: str) -> dict[str, Any]:
     }
 
 
-def _invocation(mode: Mode = "generate") -> RequirementPlanningInvocation:
-    job = "planner-test-job"
+def _invocation(
+    mode: Mode = "generate", *, job: str = "planner-test-job"
+) -> RequirementPlanningInvocation:
     source = PlannerImage(
         image_id="test-canvas",
         sha256=_digest("text-only-fixture"),
@@ -157,17 +177,60 @@ def _render(
     )
 
 
-def _resolved(raw: dict[str, Any], tmp_path: Path) -> ResolvedRuntimeSettings:
+def _resolved(
+    raw: dict[str, Any], tmp_path: Path, *, planner_receipt: str | dict[str, str] | None = None
+) -> ResolvedRuntimeSettings:
     block = OpenAIVlmSettings.model_validate(raw["openai_vlm"])
     paths = ProjectPaths(tmp_path)
     manifest = json.loads((ROOT / block.window.job_manifest_path).read_bytes())
     manifest["limits"]["variants"] = [block.grant_sha256]
+    if planner_receipt is not None:
+        for grant in manifest["limits"]["grants"]:
+            if grant["mode"] == "edit":
+                grant["transfers"] = [{"role": PLANNER_STAGE, "receipts": [planner_receipt]}]
     path = tmp_path / block.window.job_manifest_path
     path.parent.mkdir(parents=True)
     encoded = json.dumps(manifest).encode()
     path.write_bytes(encoded)
     raw["openai_vlm"]["window"]["job_manifest_sha256"] = hashlib.sha256(encoded).hexdigest()
     return ResolvedRuntimeSettings(RuntimeSettings.model_validate(raw), paths, {}, {}, {})
+
+
+def linked_planner_raw() -> dict[str, Any]:
+    raw = _raw()
+    text = (ROOT / "configs/overlays/openai-vlm-vision.example.yaml").read_text(encoding="utf-8")
+    vision = load_profile_yaml(text)
+    raw["openai_vlm"]["capability"]["vision"] = vision["openai_vlm"]["capability"]["vision"]
+    raw["openai_vlm"]["max_request_bytes"] = vision["openai_vlm"]["max_request_bytes"]
+    raw["vlm_backends"]["luna_vision"] = vision["vlm_backends"]["luna_vision"]
+    lines = text.split("# planner-source-block-begin\n")[1].split("# planner-source-block-end\n")[0]
+    merge_overlay(
+        raw,
+        load_profile_yaml(
+            "".join(line.removeprefix("# ") for line in lines.splitlines(keepends=True))
+        ),
+    )
+    raw["openai_vlm"]["ledger"]["path"] = ".tmp/linked-planner.sqlite3"
+    return raw
+
+
+def linked_planner_profile(root: Path) -> ResolvedRuntimeSettings:
+    return _resolved(linked_planner_raw(), root, planner_receipt={"runtime": "source"})
+
+
+def planner_refusal_reply() -> dict[str, Any]:
+    reply = _output("unused")
+    reply["output"][0]["content"] = [{"type": "refusal", "refusal": "offline refusal"}]
+    return reply
+
+
+def assert_planner_source(body: dict[str, Any], expected: bytes) -> None:
+    parts = body["input"][0]["content"]
+    assert [entry["type"] for entry in parts] == ["input_text", "input_text", "input_image"]
+    assert parts[1]["text"] == "SOURCE"
+    assert (
+        base64.b64decode(parts[2]["image_url"].removeprefix("data:image/png;base64,")) == expected
+    )
 
 
 def _runtime(
@@ -247,6 +310,192 @@ def test_planner_overlay_manifest() -> None:
     assert grants["generate", _digest(GENERATE)].roles == ("concept_select", "edit_planner")
     assert block.window.max_window_calls == 500
     assert settings.verification.attesting_providers == ("local",)
+
+
+def test_linked_planner_grant_shared_by_both_profiles(tmp_path: Path) -> None:
+    resolved = linked_planner_profile(tmp_path)
+    raw = resolved.settings.model_dump(mode="json")
+    # The generation and edit profiles can differ while sharing one reviewed manifest.
+    for limit in (180.0, 181.0):
+        raw["requirement_planner"]["request_timeout_seconds"] = limit
+        settings = RuntimeSettings.model_validate(raw)
+        loaded = resolve_runtime_settings(settings, tmp_path)
+        block = loaded.settings.openai_vlm
+        assert block is not None
+        grants = block.registered(loaded.project_paths)
+        assert grants["edit", _digest(EDIT)].receipts(PLANNER_STAGE) == (
+            RuntimeSlot(runtime="source"),
+        )
+        assert grants["generate", _digest(GENERATE)].receipts(PLANNER_STAGE) == ()
+    raw["requirement_planner"]["include_source_image"] = False
+    with pytest.raises(ConfigurationError, match="SOURCE grants must match"):
+        resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    del raw["requirement_planner"]["include_source_image"]
+    with pytest.raises(
+        ValidationError, match="requirement planner profile must declare every setting"
+    ):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_linked_planner_grant_requires_vision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = linked_planner_profile(tmp_path)
+    block = resolved.settings.openai_vlm
+    assert block is not None
+    # Hold the reviewed variant fixed to isolate registration's own capability check.
+    transport = block.reviewed_transport(resolved.project_paths)
+    monkeypatch.setattr(OpenAIVlmSettings, "reviewed_transport", lambda *_: transport)
+    rejected = block.model_copy(
+        update={"capability": block.capability.model_copy(update={"vision": None})}
+    )
+    with pytest.raises(ValueError, match="planner SOURCE requires image capability"):
+        rejected.registered(resolved.project_paths)
+
+
+@given(
+    mode=st.sampled_from(("generate", "edit")),
+    parent=st.sampled_from((None, "generate", "edit")),
+    slots=st.lists(
+        st.sampled_from(("source", "candidate", "reference", "SOURCE", "digest")),
+        min_size=1,
+        max_size=3,
+    ),
+)
+def test_property_planner_slot_is_exact_or_one_linked_source(
+    mode: str, parent: str | None, slots: list[str]
+) -> None:
+    raw = {
+        "mode": mode,
+        "original_sha256": _digest(EDIT),
+        "roles": [PLANNER_STAGE],
+        "parent": None
+        if parent is None
+        else {"mode": parent, "original_sha256": _digest(GENERATE)},
+        "transfers": [
+            {
+                "role": PLANNER_STAGE,
+                "receipts": [
+                    _digest(EDIT) if slot == "digest" else {"runtime": slot} for slot in slots
+                ],
+            }
+        ],
+    }
+    allowed = mode == "edit" and (
+        (slots == ["source"] and parent == "generate")
+        or (slots == ["digest"] and parent in (None, "generate"))
+    )
+    if allowed:
+        assert len(JobGrant.model_validate(raw).receipts(PLANNER_STAGE)) == 1
+    else:
+        with pytest.raises(ValidationError):
+            JobGrant.model_validate(raw)
+
+
+@pytest.mark.asyncio
+async def test_exact_planner_receipt_still_authorizes_a_reviewed_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    picture = ProviderImage("SOURCE", "image/png", INPUT)
+    resolved = _resolved(
+        linked_planner_raw(), tmp_path, planner_receipt=transfer_receipt(0, picture)
+    )
+    monkeypatch.setattr(SecretLoader, "load", lambda *_: LoadedSecret(DUMMY))
+    calls = mock_sdk(monkeypatch, [planner_refusal_reply()])
+    adapter = OpenAIRequirementPlannerProvider(resolved)
+    for edit, sent in ((_invocation("edit"), False), (_pictured_edit(), True)):
+        with pytest.raises(PlannerProviderError) as refused:
+            await adapter.complete(
+                invocation=edit,
+                prompt=_render(resolved.settings, edit),
+                attempt=PlannerAttemptKind.NORMAL,
+            )
+        assert refused.value.request_sent is sent
+    (call,) = calls
+    assert_planner_source(call, INPUT)
+    assert _budget(resolved).capacity().remaining_calls == 499
+
+
+def _pictured_edit() -> RequirementPlanningInvocation:
+    edit = _invocation("edit")
+    source = PlannerImage(
+        image_id="test-canvas",
+        sha256=hashlib.sha256(INPUT).hexdigest(),
+        data=INPUT,
+        media_type="image/png",
+        width=48,
+        height=24,
+    )
+    return edit.model_copy(update={"source_image": source})
+
+
+@pytest.mark.asyncio
+async def test_linked_planner_source_on_normal_repair_fresh_and_generation_text_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = linked_planner_profile(tmp_path)
+    monkeypatch.setattr(SecretLoader, "load", lambda *_: LoadedSecret(DUMMY))
+    calls = mock_sdk(monkeypatch, [planner_refusal_reply() for _ in range(4)])
+    adapter = OpenAIRequirementPlannerProvider(resolved)
+    edit = _pictured_edit()
+    source = edit.source_image
+    assert source is not None
+    bindings = GeneratedSourceProof(edit.request_id, source.sha256, "producer", _digest(GENERATE))
+
+    lookups = 0
+
+    async def owned() -> LiveGeneratedSource:
+        # Labelled authority double. The generation-store integration test uses the real guard.
+        nonlocal lookups
+        lookups += 1
+        return LiveGeneratedSource(bindings, lambda _: True, lambda *_: nullcontext(True))
+
+    with planner_source_authority(owned):
+        for attempt in (
+            PlannerAttemptKind.NORMAL,
+            PlannerAttemptKind.REPAIR,
+            PlannerAttemptKind.FRESH,
+        ):
+            prompt = _render(
+                resolved.settings,
+                edit,
+                attempt=PlannerAttemptKind.NORMAL
+                if attempt is PlannerAttemptKind.FRESH
+                else attempt,
+                previous_content="{}" if attempt is PlannerAttemptKind.REPAIR else None,
+            )
+            if attempt is PlannerAttemptKind.FRESH:
+                prompt = replace(prompt, fresh_ordinal=1)
+            with pytest.raises(PlannerProviderError) as refused:
+                await adapter.complete(invocation=edit, prompt=prompt, attempt=attempt)
+            assert refused.value.request_sent is True, attempt
+            assert refused.value.outcome is PlannerAttemptOutcome.SAFETY_BLOCKED
+
+        generation = _invocation(job="text-job")
+        prompt = _render(resolved.settings, generation)
+        with pytest.raises(PlannerProviderError) as refused:
+            await adapter.complete(
+                invocation=generation, prompt=prompt, attempt=PlannerAttemptKind.NORMAL
+            )
+        assert refused.value.request_sent is True
+        assert refused.value.outcome is PlannerAttemptOutcome.SAFETY_BLOCKED
+
+    for call in calls[:3]:
+        assert_planner_source(call, INPUT)
+    assert len(calls) == 4 and isinstance(calls[3]["input"], str)
+    assert len({call["metadata"]["binding"] for call in calls}) == 4
+    assert _budget(resolved).capacity().remaining_calls == 496
+
+    # Once the scope exits, the same request has no proof and cannot spend again.
+    with pytest.raises(PlannerProviderError) as refused:
+        await adapter.complete(
+            invocation=edit,
+            prompt=_render(resolved.settings, edit),
+            attempt=PlannerAttemptKind.NORMAL,
+        )
+    assert refused.value.request_sent is False
+    assert lookups == 3
+    assert _budget(resolved).capacity().remaining_calls == 496
 
 
 def test_the_safety_reask_count_is_a_required_profile_value() -> None:

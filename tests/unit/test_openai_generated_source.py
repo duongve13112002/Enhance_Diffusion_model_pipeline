@@ -62,12 +62,18 @@ from image_correction.generation_jobs import (
     _stamp,
     generated_candidate_index,
 )
-from image_correction.generation_pipeline import GenerationPipelineService, GenerationSubmission
+from image_correction.generation_pipeline import (
+    GenerationPipelineService,
+    GenerationSubmission,
+    PlanlessEditOptions,
+    PlanOutcome,
+    StageContext,
+)
 from image_correction.image_transfer import ImageTransferLog
 from image_correction.openai_visual_verifier import OpenAIVisualTransport
 from image_correction.openai_vlm_ledger import OpenAILedger
 from image_correction.openai_vlm_provider import TransferNotCurrentError, _guard_source
-from image_correction.openai_vlm_settings import JobGrant, registered_stage
+from image_correction.openai_vlm_settings import PLANNER_STAGE, JobGrant, registered_stage
 from image_correction.paths import ProjectPaths
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
@@ -75,6 +81,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
 )
 from image_correction.reviewed_placement import PendingPlacementEvidence
+from image_correction.secrets import LoadedSecret, SecretLoader
 from image_correction.vast_flow_profile import merge_overlay
 from image_correction.visual_composition import (
     VisualEvidenceStore,
@@ -99,14 +106,31 @@ from tests.unit.test_generation_batch_e1_pipeline import (
     INPUT,
     edit_settings,
     image,
+    png,
+    request_settings,
     self_hosted,
 )
 from tests.unit.test_generation_correction_stage import ACTOR, StubCorrector, run_job
 from tests.unit.test_generation_jobs import NOW, create
+from tests.unit.test_generation_pipeline_runtime import stages as production_stages
 from tests.unit.test_openai_added_object_audit import shown
 from tests.unit.test_openai_audit_enhancement import digest, profile
 from tests.unit.test_openai_reference_profiles import VISION_OVERLAY
-from tests.unit.test_openai_vlm import mock_sdk
+from tests.unit.test_openai_requirement_provider import (
+    EDIT as PLANNER_EDIT,
+)
+from tests.unit.test_openai_requirement_provider import (
+    GENERATE as PLANNER_GENERATE,
+)
+from tests.unit.test_openai_requirement_provider import (
+    _runtime as requirement_runtime_double,
+)
+from tests.unit.test_openai_requirement_provider import (
+    assert_planner_source,
+    linked_planner_profile,
+    planner_refusal_reply,
+)
+from tests.unit.test_openai_vlm import DUMMY, mock_sdk
 from tests.unit.test_prompt_enhancement_modes import ORIGINAL
 from tests.unit.test_support_preview_operator import SamDouble
 from tests.unit.test_user_reference_audit import _sample
@@ -951,6 +975,133 @@ def ledger_effect(ledger: OpenAILedger) -> tuple[int, int, bytes | None]:
         calls = connection.execute("SELECT COUNT(*) FROM openai_calls").fetchone()[0]
     witness = ledger._store.witness_path(ledger.settings.window.authorizing_decision)
     return attempts, calls, witness.read_bytes() if witness.exists() else None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source_case",
+    [
+        "generated",
+        "upload",
+        "resized",
+        "corrected",
+        "actor",
+        "prompt",
+        "purged",
+        "purged-after-proof",
+        "cancelled",
+        "consent",
+    ],
+)
+async def test_linked_planner_uses_the_generation_store_before_any_debit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_case: str
+) -> None:
+    resolved = linked_planner_profile(tmp_path)
+    block = resolved.settings.openai_vlm
+    planner = resolved.settings.requirement_planner
+    assert block is not None and planner is not None
+    ledger = OpenAILedger(
+        resolved.project_paths, block, stage=registered_stage(PLANNER_STAGE, "edit")
+    )
+    before = ledger_effect(ledger)
+    assert before[:2] == (0, 0)
+    calls = mock_sdk(monkeypatch, [planner_refusal_reply()] if source_case == "generated" else [])
+    monkeypatch.setattr(SecretLoader, "load", lambda *_: LoadedSecret(DUMMY))
+    runtime = requirement_runtime_double(resolved, monkeypatch)
+    settings = edit_settings(
+        request_images=request_settings(
+            edit_source_long_side=96 if source_case == "resized" else None
+        )
+    )
+    production, _, _ = production_stages(settings=settings, planner=runtime.planner)
+    production._planner_settings = planner
+    scripted = self_hosted(settings)
+    planned: list[str] = []
+
+    async def plan(context: StageContext) -> PlanOutcome:
+        planned.append(context.job_id)
+        return await production.plan(context)
+
+    monkeypatch.setattr(scripted, "plan", plan)
+    corrector = StubCorrector()
+    service, _, store = make_service(
+        tmp_path / "generation",
+        scripted,
+        settings=settings,
+        corrector=corrector,
+        cloud_authorized=True,
+        planless_edit=PlanlessEditOptions(
+            from_generation=True,
+            implied_whole_image_scope=True,
+            deliver_edit=True,
+            after_unusable_reply=True,
+        ),
+    )
+    try:
+        data = INPUT
+        if source_case != "upload":
+            parent = stored_generation(
+                store,
+                data=data,
+                actor="foreign-actor" if source_case == "actor" else ACTOR,
+                prompt_sha256=OTHER if source_case == "prompt" else digest(PLANNER_GENERATE),
+            )
+            if source_case == "corrected":
+                data = png(48, 24, (10, 20, 30))
+                returned_digest = hashlib.sha256(data).hexdigest()
+                parent_job = store.get_job(parent)
+                assert parent_job is not None
+                store.transition(
+                    parent,
+                    expected_version=parent_job.version,
+                    to_state=GenerationJobState.RETRIEVING,
+                    record_update={
+                        "correction": {"status": "corrected", "sha256": returned_digest},
+                        "deliverable": {"kind": "correction", "sha256": returned_digest},
+                    },
+                )
+            if source_case == "purged":
+                purge(store, parent)
+        if source_case in ("cancelled", "purged-after-proof"):
+            guard = store.guard_generated
+            guard_jobs: list[str] = []
+
+            def revoke_before_guard(
+                picture: GeneratedPicture, *, for_job: str, dispatch: GeneratedSourceDispatch
+            ) -> Any:
+                guard_jobs.append(for_job)
+                if source_case == "cancelled":
+                    store.request_cancel(for_job)
+                else:
+                    purge(store, picture.job_id)
+                return guard(picture, for_job=for_job, dispatch=dispatch)
+
+            monkeypatch.setattr(store, "guard_generated", revoke_before_guard)
+        edit, _ = await service.submit(
+            actor_id=ACTOR,
+            idempotency_key="linked-planner",
+            submission=GenerationSubmission(
+                PLANNER_EDIT, input_image=image(data), allow_cloud=source_case != "consent"
+            ),
+            images=(data,),
+        )
+        await service.wait_idle()
+        finished = await service.get(ACTOR, edit.job_id)
+        assert finished.terminal
+        assert planned == [edit.job_id]
+        if source_case in ("cancelled", "purged-after-proof"):
+            assert guard_jobs == [edit.job_id]
+        assert not corrector.calls
+        if source_case == "generated":
+            assert len(calls) == 1
+            assert_planner_source(calls[0], INPUT)
+            assert ledger_effect(ledger)[:2] == (1, 1)
+        else:
+            assert calls == []
+            assert ledger_effect(ledger) == before
+    finally:
+        await service.aclose()
+        runtime.close()
 
 
 def pause_before_ledger_lock(monkeypatch: pytest.MonkeyPatch, *, retry: bool = False) -> Any:

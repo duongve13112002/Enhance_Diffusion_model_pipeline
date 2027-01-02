@@ -86,6 +86,21 @@
 #   attesting_providers: [local, openai]
 # linked-block-end
 #
+# The standalone OpenAI planner can use the same linked SOURCE. Apply this block in
+# both profiles sharing the manifest. A text-to-image job still plans from text. Add
+# edit_planner to the linked edit grant's roles and add this transfer, then review and repin
+# the manifest and both profile variants:
+#   {role: edit_planner, receipts: [{runtime: source}]}
+# An edit of corrected bytes or a prepared resize cannot fill this slot. Keep the parent
+# candidate available until the edit's planner attempts finish. Keep exact SOURCE receipts
+# for edit grants that explicitly authorize those pictures.
+# planner-source-block-begin
+# requirement_planner:
+#   include_source_image: true
+# vlm_role_backends:
+#   edit_planner: luna_vision
+# planner-source-block-end
+#
 # Independent visual COUNT on edited images. To prepare a qualification overlay, use
 # the selection below and pin a reviewed manifest with role count on edit trials.
 # Each trial grant must name exact SOURCE and CANDIDATE receipts, in that order,

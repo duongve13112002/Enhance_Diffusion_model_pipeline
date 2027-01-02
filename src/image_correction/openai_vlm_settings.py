@@ -1153,11 +1153,8 @@ class OpenAIVlmSettings(_Profile):
                     raise ValueError(f"OpenAI {role} requires exact reviewed image receipts")
             if self.planner is not None and PLANNER_STAGE in grant.roles:
                 receipts = grant.receipts(PLANNER_STAGE)
-                if receipts and (
-                    self.capability.vision is None
-                    or any(isinstance(receipt, RuntimeSlot) for receipt in receipts)
-                ):
-                    raise ValueError("OpenAI planner requires an exact reviewed SOURCE receipt")
+                if receipts and self.capability.vision is None:
+                    raise ValueError("OpenAI planner SOURCE requires image capability")
         if any(
             demand > self.window.role_limits[role] for (_, _, role), demand in parent_demand.items()
         ):

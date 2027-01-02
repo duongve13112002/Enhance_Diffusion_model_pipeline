@@ -84,7 +84,11 @@ from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar, cast
 
 from image_correction import generation_reference_send
 from image_correction.audit_plan import RequirementStatus
-from image_correction.audit_receipt import GeneratedSourceDispatch, GeneratedSourceProof
+from image_correction.audit_receipt import (
+    GeneratedSourceDispatch,
+    GeneratedSourceProof,
+    LiveGeneratedSource,
+)
 from image_correction.auto_reference_access import is_release_refusal
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.auto_reference_evidence import CAP_REASON_NEGATION_SCOPE
@@ -1206,6 +1210,10 @@ class StageContext:
     # Acceptance alone supplies proof that this job generated its candidates.
     candidates_generated_here: bool = False
     reference_descriptions: tuple[GenerationReferenceRecord, ...] = field(default=(), repr=False)
+    # Only planning can ask the generation store to prove the prepared SOURCE.
+    planning_source_lookup: Callable[[], Awaitable[LiveGeneratedSource | None]] | None = field(
+        default=None, repr=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -5896,7 +5904,12 @@ class GenerationPipelineService:
             await self._preflight_request_images(run, limits)
             # A CPU-side image preparation can yield while a cancellation is committed.
             await self._check_stage_admission(run)
-        return await self._stages.plan(run.context())
+        context = run.context()
+        if context.planning_source is not None:
+            context = replace(
+                context, planning_source_lookup=partial(self._planning_source_proof, run)
+            )
+        return await self._stages.plan(context)
 
     async def _preflight_request_images(
         self, run: _Run, limits: GeneratorLimits | _EditReceivingLimits
@@ -6433,6 +6446,26 @@ class GenerationPipelineService:
             candidate_sha256,
             actor_id,
             job_id=run.job_id if declared is None else None,
+        )
+
+    async def _planning_source_proof(self, run: _Run) -> LiveGeneratedSource | None:
+        """Prove the prepared SOURCE as a generated candidate of this edit's actor."""
+        source = run.planning_source
+        if run.submission.input_image is None or source is None:
+            return None
+        try:
+            job = await self._db(self._store.get_job, run.job_id)
+            if job is None or job.cancel_requested or run.cancel.is_set():
+                return None
+            parent = await self._generated_source(run, source.sha256, job.actor_id)
+        except GenerationJobStoreError:
+            return None
+        if parent is None:
+            return None
+        return LiveGeneratedSource(
+            GeneratedSourceProof(run.job_id, parent.sha256, parent.job_id, parent.prompt_sha256),
+            self.generated_source_current,
+            self.guard_generated_source,
         )
 
     def generated_source_current(self, proof: GeneratedSourceProof) -> bool:
