@@ -1111,7 +1111,7 @@ class GeminiVlmCallLedger:
                 raise GeminiVlmDispatchExpiredError()
             self._marks.add(reservation.commit_token)
 
-    def hand_off(self, reservation: GeminiVlmReservation) -> None:
+    def recheck(self, reservation: GeminiVlmReservation) -> None:
         """Let a marked attempt go to the transport: the caller's last ledger step before it.
 
         The mark and the send are not one moment, so another handle may replace the grant between

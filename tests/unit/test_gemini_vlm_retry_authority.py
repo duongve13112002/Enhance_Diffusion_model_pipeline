@@ -487,7 +487,7 @@ def charged(rig: Any) -> int:
         *(
             (ending, step, guarded)
             for ending in ("deadline", "cancel", "withdrawn")
-            for step in ("dispatch", "hand_off")
+            for step in ("dispatch", "recheck")
             for guarded in (False, True)
         ),
         # The request is built before the handoff.
@@ -497,7 +497,7 @@ def charged(rig: Any) -> int:
         ("broken-request", "dispatch", True),
         # An unguarded caller has no stop but a cancel or its admission.
         ("stop", "dispatch", True),
-        ("stop", "hand_off", True),
+        ("stop", "recheck", True),
     ],
 )
 def test_a_marked_retry_that_never_reached_the_transport_is_released(
@@ -633,7 +633,7 @@ def interrupt(
 ) -> list[str]:
     """Run ``act`` once at ``moment`` of the given attempt (0: the first) of the next call."""
 
-    step = "dispatch" if moment == "after-mark" else "hand_off"
+    step = "dispatch" if moment == "after-mark" else "recheck"
     real = getattr(rig.ledger, step)
     acted: list[str] = []
 
@@ -772,10 +772,10 @@ def test_only_a_row_this_ledger_object_marked_is_handed_off(project_tmp: Path) -
     ledger.settle(settled, "succeeded")
     before = ledger.counts()
 
-    ledger.hand_off(mine)
+    ledger.recheck(mine)
     for row in (unmarked, foreign, settled, fx.reserve(ledger, 1)):
         with pytest.raises(GeminiVlmLedgerError):
-            ledger.hand_off(row)
+            ledger.recheck(row)
 
     assert ledger.counts() == before
 

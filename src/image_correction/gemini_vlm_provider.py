@@ -814,7 +814,7 @@ class GeminiVlmProvider:
                         # the mark is read again here or below. Without a grant record (a ledger
                         # that never held retries) there is no durable grant to compare.
                         if reservation.grant:
-                            await run_non_abandonable_thread(self._ledger.hand_off, reservation)
+                            await run_non_abandonable_thread(self._ledger.recheck, reservation)
                         if retrying:
                             _require_same_admission(binding, receipt)
                         if (releasable and asyncio.get_running_loop().time() >= deadline) or (
@@ -829,7 +829,7 @@ class GeminiVlmProvider:
                             config=config,
                         )
                 except GeminiVlmLedgerError:
-                    # Only ``hand_off`` raises it: nothing was sent, so the mark is released, also
+                    # Only ``recheck`` raises it: nothing was sent, so the mark is released, also
                     # for the first attempt of an unguarded call.
                     settle_as, release_mark = "cancelled", True
                     if retrying:
