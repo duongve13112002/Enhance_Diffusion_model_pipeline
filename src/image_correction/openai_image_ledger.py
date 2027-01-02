@@ -29,7 +29,7 @@ from uuid import uuid4
 
 from .arm_window_store import ArmWindowStore, WindowTables
 from .call_limits import CALL_LIMIT_STORAGE_BOUND
-from .openai_image_settings import ImageGrant, OpenAIImageSettings
+from .openai_image_settings import REFERENCE_GENERATION, ImageGrant, OpenAIImageSettings
 from .openai_vlm_ledger import LedgerError, require_openai_spend_root
 from .paths import ProjectPaths, _without_extended_drive_prefix
 from .sqlite_driver import SqliteConnection, SqliteDriver, sqlite_ledger_file_identity
@@ -457,6 +457,8 @@ class OpenAIImageLedger:
         """
         self._require_registered(grant, (call_id,))
         reservation = _RESERVATION.get()
+        if grant.operation == REFERENCE_GENERATION and reservation is None:
+            raise LedgerError("reference generation needs a batch reservation")
         with self._transaction() as db:
             if time.monotonic() >= deadline:
                 raise DispatchDeadlineError()

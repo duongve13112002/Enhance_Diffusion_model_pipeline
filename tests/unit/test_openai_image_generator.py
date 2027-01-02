@@ -72,13 +72,13 @@ WIDE = {"max_output_pixels": 1536 * 1024}
 class OpenAIHarness:
     """The real OpenAI stages behind the scripted planner and acceptance of the Gemini tests."""
 
-    def __init__(self, root: Path, *, refs: Any = None, **changes: Any) -> None:
+    def __init__(self, root: Path, *, refs: Any = None, grants: Any = None, **changes: Any) -> None:
         base = Harness(root, refs={} if refs is None else refs)
         self.entry = OpenAIImageGeneratorSettings.model_validate(ENTRY)
         self.settings = base.settings.model_copy(
             update={"generators": {**base.settings.generators, OPENAI: self.entry}}
         )
-        self.backend = make(root, [grant(PAIR)], **WIDE | changes)
+        self.backend = make(root, [grant(PAIR)] if grants is None else grants, **WIDE | changes)
         self.built = 0
         source = base.production
         self.production = ProductionGenerationStages(
@@ -98,6 +98,7 @@ class OpenAIHarness:
             ),
             openai_image=self.backend.settings,
             openai=self.build,
+            cloud_authorized=True,
             transfer_reader_policy=source._transfer_reader_policy,
         )
         self.stages = HybridStages(self.settings, self.production)

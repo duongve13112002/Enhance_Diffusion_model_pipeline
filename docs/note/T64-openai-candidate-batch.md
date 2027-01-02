@@ -32,7 +32,7 @@ To keep an open window after the update:
 
 The first open then takes the ledger over in one transaction. It puts each earlier digest of the same profile back into the pinned manifest and accepts the ledger only if the result is exactly the manifest it was opened with. Debits, window, limit history and witness stay as they are. Any other difference (job, cap, decision, another profile value, another byte) is refused, and the files stay unchanged. An interrupted upgrade is finished by the next open.
 
-Recognised: profiles from before `candidate_concurrency`, before `edit_source_orientation` and `reference_transfer` (2027-01-01), and before `qualification_evidence` and `max_mask_bytes` (2026-12-29). A later key of the block needs its own step in `OpenAIImageSettings.earlier_profile_sha256s`.
+Recognised: profiles from before `reference_generation`, before `candidate_concurrency`, before `edit_source_orientation` and `reference_transfer` (2027-01-01), and before `qualification_evidence` and `max_mask_bytes` (2026-12-29). A later key of the block needs its own step in `OpenAIImageSettings.earlier_profile_sha256s`.
 
 Why no form that older code accepts: after the update the ledger is bound to an approval that only the new profile has, so older code would refuse it anyway. Such a form would also have to lower the witness count that detects a restored older copy.
 

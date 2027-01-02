@@ -59,12 +59,15 @@ from .openai_image_ledger import (
     WindowExhaustedError,
 )
 from .openai_image_settings import (
+    GENERATION_OPERATIONS,
     MANIFEST_SCHEMA,
     MEDIA_TYPES,
+    REFERENCE_GENERATION,
     AssetGrant,
     ImageGrant,
     OpenAIImageSettings,
     Operation,
+    ReferenceGrantRight,
     data_url_characters,
 )
 from .openai_images_editor import encode_route_mask
@@ -119,6 +122,13 @@ class ImageCode(StrEnum):
     BUSY = "busy"
     FORBIDDEN = "forbidden"
     UNSUPPORTED = "unsupported"
+    REFERENCES_UNSUPPORTED = "references_unsupported"
+    REFERENCE_SOURCE_REQUIRED = "reference_source_required"
+    REFERENCE_JOB_UNBOUND = "reference_job_unbound"
+    USER_REFERENCE_CONSENT_REQUIRED = "user_reference_consent_required"
+    STORE_REFERENCE_NOT_GRANTED = "store_reference_not_granted"
+    REFERENCE_ORIGINAL_MISMATCH = "reference_original_mismatch"
+    REFERENCE_UNFIT = "reference_unfit"
     INPUT_INVALID = "input_invalid"
     MEMORY_BUDGET_EXCEEDED = "memory_budget_exceeded"
     SIZE_UNSUPPORTED = "size_unsupported"
@@ -225,6 +235,9 @@ class ImageRequest:
     on_edit_media_dispatch: (
         Callable[[SourceOrientationRecord | None, tuple[ImageTransferRecord, ...]], None] | None
     ) = None
+    reference_rights: tuple[ReferenceGrantRight, ...] = ()
+    reference_authorization: Callable[[], ImageCode | None] | None = None
+    deadline_monotonic: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +304,7 @@ class ImageCandidate:
 @dataclass(frozen=True, slots=True)
 class _Prepared:
     grant: ImageGrant
+    path: str
     body: dict[str, Any] = field(repr=False)
     images: tuple[SentImage, ...]
     width: int
@@ -699,6 +713,7 @@ class OpenAIImageBackend:
         *,
         key_file: str,
         verify: ssl.SSLContext | bool,
+        reference_generation_qualified: bool = False,
     ) -> None:
         self.settings = settings
         self.ledger = ledger
@@ -706,6 +721,9 @@ class OpenAIImageBackend:
         self._key_file = key_file
         self._verify = verify
         self._slots = _Slots(settings.max_in_flight, settings.max_queue)
+        self.reference_generation_limit = settings.reference_generation_limit(
+            qualified=reference_generation_qualified
+        )
 
     @classmethod
     def from_settings(cls, settings: RuntimeSettings, paths: ProjectPaths) -> OpenAIImageBackend:
@@ -728,12 +746,20 @@ class OpenAIImageBackend:
             raise OpenAIImageError(ImageCode.SETUP_REFUSED)
         try:
             verify = client_verify(resolve_ca_bundle(paths, owner.tls_ca_bundle_file))
+            qualified = block.reference_generation_qualified(paths)
             ledger = CheckedImageLedger(paths, block)
         except LedgerError:
             raise OpenAIImageError(ImageCode.LEDGER_REFUSED) from None
         except (ValueError, OSError):
             raise OpenAIImageError(ImageCode.SETUP_REFUSED) from None
-        return cls(block, ledger, SecretLoader(paths), key_file=owner.api_key_file, verify=verify)
+        return cls(
+            block,
+            ledger,
+            SecretLoader(paths),
+            key_file=owner.api_key_file,
+            verify=verify,
+            reference_generation_qualified=qualified,
+        )
 
     @classmethod
     def shared(cls, settings: RuntimeSettings, paths: ProjectPaths) -> OpenAIImageBackend:
@@ -759,7 +785,7 @@ class OpenAIImageBackend:
 
     def registered(self, operation: str, original_prompt: str) -> ImageGrant | None:
         """The job registered for a user prompt, or ``None``. It proves nothing about images."""
-        mode = "generate" if operation == "generation" else "edit"
+        mode = "generate" if operation in GENERATION_OPERATIONS else "edit"
         try:
             return self.ledger.jobs.get((mode, _digest(original_prompt.encode("utf-8"))))
         except UnicodeEncodeError:
@@ -784,6 +810,15 @@ class OpenAIImageBackend:
         ):
             raise _StopError(ImageCode.FORBIDDEN)
         return grant
+
+    def _require_transfer(self, request: ImageRequest) -> None:
+        if request.operation == REFERENCE_GENERATION:
+            check = request.reference_authorization
+            code = ImageCode.REFERENCE_JOB_UNBOUND if check is None else check()
+            if code is not None:
+                raise _StopError(code)
+        elif not self._opted_in(request):
+            raise _StopError(ImageCode.FORBIDDEN)
 
     def _covers(
         self, request: ImageRequest, grant: ImageGrant, asset: AssetGrant, digest: str
@@ -823,14 +858,18 @@ class OpenAIImageBackend:
         """Check every image against its own consent and decode it before any is encoded."""
         settings = self.settings
         supplied = (() if request.source is None else (request.source,)) + request.references
-        if supplied and not self._opted_in(request):
-            raise _StopError(ImageCode.FORBIDDEN)
+        reference_generation = request.operation == REFERENCE_GENERATION
+        invalid_media = (
+            ImageCode.REFERENCE_UNFIT if reference_generation else ImageCode.INPUT_INVALID
+        )
+        if supplied:
+            self._require_transfer(request)
         if any(type(data) is not bytes or not data for data in supplied):
-            raise _StopError(ImageCode.INPUT_INVALID)
+            raise _StopError(invalid_media)
         if (
             request.source is not None and len(request.source) > settings.max_input_image_bytes
         ) or sum(map(len, request.references)) > settings.reference_transfer.max_original_bytes:
-            raise _StopError(ImageCode.INPUT_INVALID)
+            raise _StopError(invalid_media)
         mask = request.mask
         if mask is not None and (
             type(mask) is not bytes or not 0 < len(mask) <= settings.max_mask_bytes
@@ -841,48 +880,64 @@ class OpenAIImageBackend:
             self._covers(request, grant, asset, digest)
             for asset, digest in zip(grant.assets, digests, strict=True)
         ):
-            raise _StopError(ImageCode.FORBIDDEN)
+            raise _StopError(
+                ImageCode.REFERENCE_ORIGINAL_MISMATCH
+                if reference_generation
+                else ImageCode.FORBIDDEN
+            )
+        if reference_generation and request.reference_rights != tuple(
+            asset.rights for asset in grant.assets
+        ):
+            raise _StopError(ImageCode.REFERENCE_JOB_UNBOUND)
         try:
             decoded = sum(_decoded_bytes(data) for data in supplied)
             if mask is not None:
                 decoded += _MASK_COPIES * _decoded_bytes(mask)
         except Exception:  # Pillow reports damaged files with unrelated exception types.
-            raise _StopError(ImageCode.INPUT_INVALID) from None
+            raise _StopError(invalid_media) from None
         if not settings.admits_inputs(decoded):
             raise _StopError(ImageCode.MEMORY_BUDGET_EXCEEDED)
-        if request.source is None:
+        if not supplied:
             return _EditMedia([], ())
+        source_count = int(request.source is not None)
+        source = None
+        orientation = None
+        source_image = None
+        mask_url, sent_mask = None, None
         try:
-            source = orient_edit_source(
-                request.source,
-                settings.edit_source_orientation,
-                max_image_pixels=settings.max_input_pixels,
-            )
-            orientation = source.record
-            # Both edit canvas rules require the uploaded and displayed dimensions to agree.
-            if orientation.sent_size != orientation.displayed_size:
-                raise _StopError(ImageCode.INPUT_INVALID)
-            width, height = orientation.displayed_size
-            source_image = SentImage(
-                "source", orientation.sent_sha256, source.media_type, *orientation.sent_size
-            )
-            mask_url, sent_mask = None, None
-            if mask is not None:
-                validate_edit_support(mask, orientation, max_image_pixels=settings.max_input_pixels)
-                mask_url, sent_mask = self._wire_mask(mask, source_image)
             empty_slots = {
                 **body,
-                "size": f"{width}x{height}",
                 "images": [{"image_url": ""} for _ in supplied],
                 "store": False,
             }
+            if request.source is not None:
+                source = orient_edit_source(
+                    request.source,
+                    settings.edit_source_orientation,
+                    max_image_pixels=settings.max_input_pixels,
+                )
+                orientation = source.record
+                # Both edit canvas rules require the uploaded and displayed dimensions to agree.
+                if orientation.sent_size != orientation.displayed_size:
+                    raise _StopError(ImageCode.INPUT_INVALID)
+                width, height = orientation.displayed_size
+                empty_slots["size"] = f"{width}x{height}"
+                source_image = SentImage(
+                    "source", orientation.sent_sha256, source.media_type, *orientation.sent_size
+                )
+                if mask is not None:
+                    validate_edit_support(
+                        mask, orientation, max_image_pixels=settings.max_input_pixels
+                    )
+                    mask_url, sent_mask = self._wire_mask(mask, source_image)
             if mask_url is not None:
                 empty_slots["mask"] = {"image_url": ""}
             # The pinned httpx2 JSON encoder uses compact UTF-8 and leaves Unicode unescaped.
             fixed_wire_bytes = len(
                 json.dumps(empty_slots, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             )
-            fixed_wire_bytes += data_url_characters(source.media_type, len(source.data))
+            if source is not None:
+                fixed_wire_bytes += data_url_characters(source.media_type, len(source.data))
             fixed_wire_bytes += 0 if mask_url is None else len(mask_url)
             # Bound MIME prefix and incomplete base64 group independently for every reference.
             reference_overhead = len(request.references) * max(
@@ -892,7 +947,7 @@ class OpenAIImageBackend:
             fitted = fit_editor_references(
                 tuple(
                     ConsentedReference(data, digest)
-                    for data, digest in zip(request.references, digests[1:], strict=True)
+                    for data, digest in zip(request.references, digests[source_count:], strict=True)
                 ),
                 settings.reference_transfer,
                 destination_image_bytes=settings.max_input_image_bytes,
@@ -900,14 +955,16 @@ class OpenAIImageBackend:
                 destination_pixels=settings.max_input_pixels,
                 destination_edge=settings.model.limits.max_edge,
             )
-            supplied = (source.data, *(item.data for item in fitted))
+            supplied = (() if source is None else (source.data,)) + tuple(
+                item.data for item in fitted
+            )
             if not settings.admits_inputs(
                 sum(_decoded_bytes(data) for data in supplied)
                 + (0 if mask is None else _MASK_COPIES * _decoded_bytes(mask))
             ):
                 raise _StopError(ImageCode.MEMORY_BUDGET_EXCEEDED)
         except (Image.DecompressionBombWarning, Image.DecompressionBombError, OSError, ValueError):
-            raise _StopError(ImageCode.INPUT_INVALID) from None
+            raise _StopError(invalid_media) from None
         sent: list[SentImage] = []
         for asset, data in zip(grant.assets, supplied, strict=True):
             try:
@@ -920,17 +977,18 @@ class OpenAIImageBackend:
                 ):
                     raise ValueError("not an image this profile admits")
             except Exception:
-                raise _StopError(ImageCode.INPUT_INVALID) from None
+                raise _StopError(invalid_media) from None
             sent.append(
                 SentImage(asset.role, _digest(data), header.media_type, header.width, header.height)
             )
-        sent[0] = source_image
+        if source_image is not None:
+            sent[0] = source_image
         lengths = [
             data_url_characters(image.media_type, len(data))
             for image, data in zip(sent, supplied, strict=True)
         ]
-        if fixed_wire_bytes + sum(lengths[1:]) > settings.max_request_bytes:
-            raise _StopError(ImageCode.INPUT_INVALID)
+        if fixed_wire_bytes + sum(lengths[source_count:]) > settings.max_request_bytes:
+            raise _StopError(invalid_media)
         urls = [
             f"data:{image.media_type};base64,{base64.b64encode(data).decode('ascii')}"
             for image, data in zip(sent, supplied, strict=True)
@@ -944,15 +1002,25 @@ class OpenAIImageBackend:
     def _prepare(self, request: ImageRequest) -> _Prepared:
         """Build the exact wire body after checking the registered original inputs."""
         settings = self.settings
+        reference_generation = request.operation == REFERENCE_GENERATION
         if (
             request.operation not in get_args(Operation)
             or (request.mask is not None) != (request.operation == "mask_edit")
-            or (request.size is not None and request.operation != "generation")
+            or (request.size is not None and request.operation not in GENERATION_OPERATIONS)
             or (request.operation == "generation" and request.references)
         ):
             raise _StopError(ImageCode.UNSUPPORTED)
+        if reference_generation:
+            if not settings.reference_generation.enabled:
+                raise _StopError(ImageCode.REFERENCES_UNSUPPORTED)
+            if settings.reference_generation_needs_source:
+                raise _StopError(ImageCode.REFERENCE_SOURCE_REQUIRED)
+            if not 0 < len(request.references) <= self.reference_generation_limit:
+                raise _StopError(ImageCode.REFERENCES_UNSUPPORTED)
+            if request.size is None:
+                raise _StopError(ImageCode.SIZE_UNSUPPORTED)
         grant = self._grant(request)
-        if (request.source is None) != (request.operation == "generation"):
+        if (request.source is None) != (request.operation in GENERATION_OPERATIONS):
             raise _StopError(ImageCode.FORBIDDEN)
         width, height = settings.dimensions if request.size is None else request.size
         if request.size is not None:
@@ -977,18 +1045,22 @@ class OpenAIImageBackend:
             body["complexity"] = settings.complexity
         media = self._data_urls(request, grant, body)
         urls, images = media.urls, media.images
-        if images:
+        if request.source is not None:
             # Under either canvas rule an admitted source is edited at its own size.
             width, height = images[0].width, images[0].height
             if not settings.admits_source(width, height):
                 raise _StopError(ImageCode.SIZE_UNSUPPORTED)
             body["size"] = f"{width}x{height}"
+        if images:
             body["images"] = [{"image_url": url} for url in urls]
             # Safety-bound: the provider must not keep the edit for a later continuation.
             body["store"] = False
         if media.mask_url is not None:
             body["mask"] = {"image_url": media.mask_url}
-        return _Prepared(grant, body, images, width, height, media.orientation, media.references)
+        path = _PATHS["edit" if reference_generation else grant.mode]
+        return _Prepared(
+            grant, path, body, images, width, height, media.orientation, media.references
+        )
 
     async def _key(self, prompt: str) -> str:
         try:
@@ -1017,15 +1089,15 @@ class OpenAIImageBackend:
         """Debit and send once. The hook sees the final wire bytes, whatever the SDK built."""
         settings = self.settings
         body = prepared.body
-        path = _PATHS[prepared.grant.mode]
+        path = prepared.path
         owner = asyncio.current_task()
         seconds = min(settings.request_timeout_seconds, deadline - time.monotonic())
         if seconds <= 0:
             raise TimeoutError()
 
         def require_consent() -> None:
-            if prepared.images and not self._opted_in(request):
-                raise _StopError(ImageCode.FORBIDDEN)
+            if prepared.images:
+                self._require_transfer(request)
 
         def matches(content: bytes) -> bool:
             return len(content) <= settings.max_request_bytes and _document(content) == body
@@ -1261,7 +1333,7 @@ class OpenAIImageBackend:
         return ImageCandidate(
             candidate,
             ImageEvidence(
-                endpoint=settings.endpoint + _PATHS[grant.mode],
+                endpoint=settings.endpoint + prepared.path,
                 requested_model=settings.model_id,
                 reported_model=reported,
                 operation=grant.operation,
@@ -1329,9 +1401,12 @@ class OpenAIImageBackend:
         seconds = self.settings.deadline_seconds
         if timeout is not None:
             seconds = min(seconds, timeout)
-        deadline = time.monotonic() + seconds
+        now = time.monotonic()
+        deadline = now + seconds
+        if request.deadline_monotonic is not None:
+            deadline = min(deadline, request.deadline_monotonic)
         try:
-            async with asyncio.timeout(seconds):
+            async with asyncio.timeout(deadline - now):
                 await self._slots.acquire()
         except TimeoutError:
             raise OpenAIImageError(ImageCode.TIMED_OUT) from None

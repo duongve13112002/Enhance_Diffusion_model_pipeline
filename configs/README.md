@@ -789,6 +789,8 @@ Paid, third-party cloud work (decisions 1158-1160, 1164), off wherever the block
 | `model_id`, `admitted_models` | The one model used, and per model its reported ids, operations, complexity levels and documented limits. |
 | `endpoint`, `credential_ref` | The API origin and the block that holds the one OpenAI key. |
 | `image_transfer_policy` | `forbidden` (every committed file) or `per_job_opt_in`. |
+| `reference_generation.enabled` | Required strict boolean, false in the example. True offers reference-only generation when the selected model admits `reference_generation`, the transfer policy is `per_job_opt_in` and the reference limit is positive. In `qualified` mode the pinned live record must also cover the operation. The job needs explicit cloud consent and an ordered grant over the complete roster of originals. [Setup and evidence status](../docs/note/T64-G11-reference-generation.md) |
+| `reference_transfer` | Bounds original bytes and decoding, fitted dimensions and bytes, and aspect error for Images Edit inputs. Reference-only generation shares the editor's all-or-nothing fitter. |
 | `size`, `edit_canvas`, `max_output_pixels`, `quality`, `complexity`, `output_format`, `background`, `output_compression`, `moderation` | The wire request. |
 | `max_reference_images`, `input_formats`, `max_prompt_chars`, `max_input_image_bytes`, `max_input_pixels`, `max_mask_bytes`, `max_request_bytes`, `max_candidate_bytes`, `max_response_bytes` | Operator limits, checked before the debit or while the reply is read. |
 | `host_memory_budget_bytes` | Host memory for decoded input pictures. A request that does not fit is refused before the debit. |

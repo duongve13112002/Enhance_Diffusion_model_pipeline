@@ -132,6 +132,7 @@ KEYS = tuple(leaves(EXAMPLE))
 
 def test_example_is_disabled_and_transfers_nothing() -> None:
     settings = OpenAIImageSettings.model_validate(EXAMPLE)
+    assert settings.reference_generation.enabled is False
     assert (settings.mode, settings.image_transfer_policy) == ("disabled", "forbidden")
     assert settings.model_id == "gpt-image-2.6-flare"
     assert {row.model_id for row in settings.admitted_models} == {
@@ -247,6 +248,8 @@ INVALID: dict[str, list[Any]] = {
     "endpoint": ["https://api.openai.com", "https://api.openai.com/v1/", "http://localhost/v1"],
     "credential_ref": ["gemini_vlm", "claude", ".secrets/openai.api-key"],
     "image_transfer_policy": ["allowed", True],
+    "reference_generation": [None, {}],
+    "reference_generation.enabled": ["true", 1, None],
     "edit_source_orientation": ["auto", True],
     "reference_transfer": [None, {}],
     "reference_transfer.max_edge_px": [0, 3841],

@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Annotated, Final, Literal, Self
 
-from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr, model_validator
 
 from .editor_reference_transfer import EditorReferenceTransferSettings
 from .editor_source_media import EditSourceOrientation
@@ -37,7 +37,12 @@ Seconds = Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)]
 Count = Annotated[StrictInt, Field(ge=0)]
 Identifier = Annotated[StrictStr, Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")]
 # Protocol-bound wire vocabulary of the two Images endpoints.
-Operation = Literal["generation", "reference_edit", "global_edit", "mask_edit"]
+REFERENCE_GENERATION: Final = "reference_generation"
+Operation = Literal[
+    "generation", "reference_generation", "reference_edit", "global_edit", "mask_edit"
+]
+ReferenceGrantRight = Literal["user_approved", "store_approved"]
+GENERATION_OPERATIONS: Final = frozenset({"generation", REFERENCE_GENERATION})
 Complexity = Literal["low", "medium", "high"]
 MediaType = Literal["image/png", "image/jpeg", "image/webp"]
 OutputFormat = Literal["png", "jpeg", "webp"]
@@ -133,7 +138,7 @@ class AssetGrant(_Profile):
 
     role: Literal["source", "reference"]
     sha256: Digest | None
-    rights: Literal["synthetic", "user_approved", "generated"]
+    rights: Literal["synthetic", "user_approved", "generated", "store_approved"]
 
     @model_validator(mode="after")
     def bound(self) -> Self:
@@ -155,16 +160,30 @@ class ImageGrant(_Profile):
     @model_validator(mode="after")
     def scoped(self) -> Self:
         roles = [asset.role for asset in self.assets]
-        if (self.mode == "generate") != (self.operation == "generation"):
+        if (self.mode == "generate") != (self.operation in GENERATION_OPERATIONS):
             raise ValueError("the OpenAI image job mode and operation disagree")
         if self.operation == "generation":
             expected = not roles
+        elif self.operation == REFERENCE_GENERATION:
+            expected = (
+                bool(roles)
+                and all(
+                    asset.role == "reference"
+                    and asset.rights in {"user_approved", "store_approved"}
+                    for asset in self.assets
+                )
+                and len({asset.sha256 for asset in self.assets}) == len(self.assets)
+            )
         else:
             references = len(roles) - 1
             # A mask edit may carry references. Its mask is derived later and has no asset row.
-            expected = roles == ["source"] + ["reference"] * references and (
-                self.operation == "mask_edit"
-                or (references > 0) == (self.operation == "reference_edit")
+            expected = (
+                roles == ["source"] + ["reference"] * references
+                and (
+                    self.operation == "mask_edit"
+                    or (references > 0) == (self.operation == "reference_edit")
+                )
+                and all(asset.rights != "store_approved" for asset in self.assets)
             )
         if not expected:
             raise ValueError("the OpenAI image job names the wrong images for its operation")
@@ -205,6 +224,10 @@ class LiveQualification(_Profile):
     report_sha256s: tuple[Digest, ...] = Field(min_length=1)
 
 
+class ReferenceGenerationSettings(_Profile):
+    enabled: StrictBool
+
+
 class OpenAIImageSettings(_Profile):
     # ``qualification``: attended, evaluation-only use. ``qualified``: the pinned live record
     # covers this model, so a route may also serve automatic review.
@@ -217,6 +240,7 @@ class OpenAIImageSettings(_Profile):
     image_transfer_policy: Literal["forbidden", "per_job_opt_in"]
     edit_source_orientation: EditSourceOrientation
     reference_transfer: EditorReferenceTransferSettings
+    reference_generation: ReferenceGenerationSettings
     size: StrictStr
     # ``configured``: the source must already have ``size``. ``source``: ask for its own size.
     edit_canvas: Literal["configured", "source"]
@@ -319,7 +343,8 @@ class OpenAIImageSettings(_Profile):
             raise ValueError("output_compression is null for png and required otherwise")
         if self.max_prompt_chars > limits.max_prompt_characters:
             raise ValueError("max_prompt_chars exceeds the model limit")
-        if self.max_reference_images + 1 > limits.max_images:
+        uses_source = any(operation not in GENERATION_OPERATIONS for operation in row.operations)
+        if self.max_reference_images + int(uses_source) > limits.max_images:
             raise ValueError("max_reference_images and the source exceed the model limit")
         if len(set(self.input_formats)) != len(self.input_formats):
             raise ValueError("input_formats repeats a value")
@@ -388,6 +413,7 @@ class OpenAIImageSettings(_Profile):
         absent: frozenset[str] = frozenset()
         digests = []
         for added in (
+            {"reference_generation"},
             {"candidate_concurrency"},
             {"edit_source_orientation", "reference_transfer"},
             {"qualification_evidence", "max_mask_bytes"},
@@ -395,6 +421,29 @@ class OpenAIImageSettings(_Profile):
             absent |= added
             digests.append(self._reviewed_sha256(absent))
         return tuple(digests)
+
+    def reference_generation_limit(self, *, qualified: bool) -> int:
+        """Admit a reference-only operation explicitly, with evidence for production."""
+        if (
+            self.reference_generation.enabled
+            and REFERENCE_GENERATION in self.model.operations
+            and self.image_transfer_policy == "per_job_opt_in"
+            and (self.mode == "qualification" or (self.mode == "qualified" and qualified))
+        ):
+            return self.max_reference_images
+        return 0
+
+    @property
+    def reference_generation_needs_source(self) -> bool:
+        return (
+            self.reference_generation.enabled and REFERENCE_GENERATION not in self.model.operations
+        )
+
+    def reference_generation_qualified(self, paths: ProjectPaths) -> bool:
+        if not self.reference_generation.enabled or self.mode != "qualified":
+            return False
+        evidence = self.read_qualification(paths)
+        return evidence is not None and REFERENCE_GENERATION in evidence.operations
 
     def read_qualification(self, paths: ProjectPaths) -> LiveQualification | None:
         """The pinned live record, or ``None`` when the profile names none.
@@ -500,7 +549,7 @@ class OpenAIImageSettings(_Profile):
                 or (parent is not grant and parent.mode != "generate")
             ):
                 raise ValueError("an OpenAI image job names an unregistered parent")
-            if len(grant.assets) > self.max_reference_images + 1:
+            if len(grant.assets) > self.max_reference_images + (grant.mode == "edit"):
                 raise ValueError("an OpenAI image job grants more references than the profile")
         family = Counter(grant.parent_id for grant in table.grants)
         if max(family.values()) > window.max_calls_per_job:

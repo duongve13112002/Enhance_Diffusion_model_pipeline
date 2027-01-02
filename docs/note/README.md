@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [OpenAI reference generation](T64-G11-reference-generation.md) covers the opt-in, original-byte consent, store grants and the approved profile digest. Use it before setting up a reference generation window. Verification uses offline transport doubles.
+
 - [OpenAI candidate batches](T64-openai-candidate-batch.md) covers the ledger states of one job's candidates, the limits on their overlap, retries and the difference from Gemini. Use it before raising `openai_image.candidate_concurrency` or reading that ledger. Verification uses Windows CPU doubles, no live call.
 
 - [Hosted edit planning lanes](T64-edit-planning-lanes.md) covers role setup, edit grants, call capacity and durable judge receipts. Windows CPU doubles exercise dispatch and authorization reload.

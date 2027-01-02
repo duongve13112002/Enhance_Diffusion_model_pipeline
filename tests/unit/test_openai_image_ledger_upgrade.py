@@ -36,6 +36,7 @@ from tests.unit.test_openai_image_settings import approve, block, sha
 def earlier_digest(profile: OpenAIImageSettings, releases: int) -> str:
     """The profile digest as the release that many steps back computed it."""
     steps = (
+        ("reference_generation",),
         ("candidate_concurrency",),
         ("edit_source_orientation", "reference_transfer"),
         ("qualification_evidence", "max_mask_bytes"),
@@ -115,7 +116,7 @@ def write_first_layout(
 
 
 def owned(
-    root: Path, *, releases: int = 1, debits: Sequence[str] = ("job-0",), count: int = 2
+    root: Path, *, releases: int = 2, debits: Sequence[str] = ("job-0",), count: int = 2
 ) -> OpenAIImageSettings:
     """An earlier release's ledger beside today's profile, whose manifest only got its digest."""
     profile = approve(root, block(), jobs(count))
@@ -163,7 +164,36 @@ def binding(root: Path, profile: OpenAIImageSettings) -> tuple[Any, ...]:
     return layout, columns, approval, pins
 
 
-@pytest.mark.parametrize("releases", [1, 2, 3])
+def test_head_layout_two_ledger_keeps_its_calls_after_the_reference_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = block()
+    draft = OpenAIImageSettings.model_validate(raw)
+    prior_digest = earlier_digest(draft, 1)
+    with monkeypatch.context() as prior:
+        # The f82b0a18d layout-2 writer and approval differ only by this profile field.
+        prior.setattr(OpenAIImageSettings, "profile_sha256", property(lambda _: prior_digest))
+        old = approve(tmp_path, raw, jobs(2))
+        ledger = opened(tmp_path, old)
+        authorized = next(grant for grant in ledger.jobs.values() if grant.job_id == "job-0")
+        (place,) = ledger.reserve(("held",), authorized, owner="test-owner", prior=0, deadline=FAR)
+        with ledger.spending(place):
+            ledger.debit("sent", authorized, ordinal=0, request_sha256="a" * 64, deadline=FAR)
+        ledger.close_attempt(
+            "sent", "completed", response_sha256="b" * 64, candidate_sha256="c" * 64
+        )
+        old_manifest = old.window.job_manifest_sha256
+    before = spend(tmp_path, old)
+    assert binding(tmp_path, old)[0] == 2
+    new = approve(tmp_path, raw, jobs(2))
+    assert old_manifest in new.earlier_manifest_sha256s(ProjectPaths(tmp_path))
+    reopened = opened(tmp_path, new)
+    assert reopened.remaining() == 29
+    assert reopened.made("job-0", "c" * 64)
+    assert spend(tmp_path, new) == before and binding(tmp_path, new)[0] == 2
+
+
+@pytest.mark.parametrize("releases", [2, 3, 4])
 def test_an_earlier_ledger_keeps_its_debits_under_the_new_approval(
     tmp_path: Path, releases: int
 ) -> None:
@@ -189,7 +219,7 @@ def test_an_earlier_ledger_keeps_its_debits_under_the_new_approval(
 @settings(max_examples=25, deadline=None)
 @given(
     debits=st.lists(st.sampled_from(["job-0", "job-1", "job-2"]), max_size=6),
-    releases=st.integers(1, 3),
+    releases=st.integers(2, 4),
 )
 def test_no_upgrade_returns_or_invents_a_call(
     tmp_path_factory: pytest.TempPathFactory, debits: list[str], releases: int
@@ -320,7 +350,7 @@ def test_profiles_of_one_window_are_upgraded_one_after_another(tmp_path: Path) -
     first = approve(tmp_path, block(), jobs(2))
     second = approve(tmp_path, block(model_id="gpt-image-2.6-sunburst"), jobs(2))
     new = [item.profile_sha256 for item in (first, second)]
-    old = [earlier_digest(item, 1) for item in (first, second)]
+    old = [earlier_digest(item, 2) for item in (first, second)]
     path = tmp_path / first.window.job_manifest_path
 
     def pinned(model: str, profiles: list[str]) -> OpenAIImageSettings:

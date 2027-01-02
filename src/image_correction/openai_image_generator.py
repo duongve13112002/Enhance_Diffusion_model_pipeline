@@ -12,11 +12,12 @@ import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Final
 from uuid import uuid4
 
-from .image_generation import parse_size
+from .editor_source_media import SourceOrientationRecord
+from .image_transfer import ImageTransferRecord
 from .openai_image_backend import (
     ImageCandidate,
     ImageCode,
@@ -26,7 +27,14 @@ from .openai_image_backend import (
     _as_stop,
 )
 from .openai_image_ledger import ImageReservation, LedgerError
-from .openai_image_settings import ImageGrant, OpenAIImageSettings
+from .openai_image_settings import (
+    REFERENCE_GENERATION,
+    ImageGrant,
+    OpenAIImageSettings,
+    Operation,
+    ReferenceGrantRight,
+    parse_size,
+)
 from .openai_vlm_settings import SDK_VERSION
 from .reference_dispatch import observe_generation_dispatch
 from .resources import run_non_abandonable_thread
@@ -64,6 +72,7 @@ class OpenAIImageProgress:
     # to both without a new candidate slot, and a refusal before the send adds to neither.
     debits: int = 0
     dispatches: int = 0
+    reference_transfers: tuple[ImageTransferRecord, ...] = field(default=(), init=False)
     _slots: dict[int, ImageCandidate] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -73,9 +82,17 @@ class OpenAIImageProgress:
             self.debits += 1
             return self.debits
 
-    def record_dispatch(self) -> None:
+    def record_dispatch(self, reference_count: int = 0) -> None:
         self.dispatches += 1
-        observe_generation_dispatch(())
+        observe_generation_dispatch(tuple(range(reference_count)))
+
+    def record_reference_dispatch(
+        self, _orientation: SourceOrientationRecord | None, records: tuple[ImageTransferRecord, ...]
+    ) -> None:
+        self.reference_transfers = records
+
+    def reference_evidence(self) -> list[dict[str, Any]] | None:
+        return [asdict(record) for record in self.reference_transfers] or None
 
     def record_candidate(self, slot: int, candidate: ImageCandidate) -> None:
         self._slots[slot] = candidate
@@ -96,6 +113,15 @@ class OpenAIImageProgress:
     def evidence(self) -> list[dict[str, Any]]:
         """Digests, identities and counts only: no prompt, picture or provider text."""
         return [{"slot": slot} | self._slots[slot].evidence.as_record() for slot in self.slots]
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceGenerationRequest:
+    """Originals bound to one live generation job, in its request order."""
+
+    originals: tuple[bytes, ...] = field(repr=False)
+    rights: tuple[ReferenceGrantRight, ...]
+    authorize: Callable[[], ImageCode | None] = field(repr=False)
 
 
 class OpenAIImageGenerator:
@@ -141,6 +167,7 @@ class OpenAIImageGenerator:
         progress: OpenAIImageProgress,
         deadline: float | None = None,
         cancelled: Callable[[], bool] | None = None,
+        reference_request: ReferenceGenerationRequest | None = None,
     ) -> None:
         """Fill ``progress`` with ``n`` candidates, or raise the first failure.
 
@@ -150,9 +177,23 @@ class OpenAIImageGenerator:
 
         ``cancelled`` may read the job store. It is asked off the event loop, before each
         candidate, before every debit and between that debit and its send."""
-        grant = self._backend.registered("generation", original_prompt)
-        if grant is None:
-            raise OpenAIImageError(ImageCode.FORBIDDEN)
+        operation: Operation = "generation"
+        if reference_request is not None:
+            operation = REFERENCE_GENERATION
+            block = self._backend.settings
+            if block.reference_generation_needs_source:
+                raise OpenAIImageError(ImageCode.REFERENCE_SOURCE_REQUIRED)
+            if not 0 < len(reference_request.originals) <= self._backend.reference_generation_limit:
+                raise OpenAIImageError(ImageCode.REFERENCES_UNSUPPORTED)
+        grant = self._backend.registered(operation, original_prompt)
+        if grant is None or grant.operation != operation:
+            raise OpenAIImageError(
+                ImageCode.REFERENCE_JOB_UNBOUND if reference_request else ImageCode.FORBIDDEN
+            )
+        try:
+            dimensions = parse_size(size)
+        except ValueError:
+            raise OpenAIImageError(ImageCode.SIZE_UNSUPPORTED) from None
         ledger = self._backend.ledger
         # Made here, so that a caller cancelled during the reservation can still return it.
         call_ids = tuple(uuid4().hex for _ in range(n))
@@ -176,18 +217,32 @@ class OpenAIImageGenerator:
                 debits = progress.record_debit()
 
             await require_running()
+            originals = () if reference_request is None else reference_request.originals
             with ledger.spending(reservation):
                 result = await self._backend.run(
                     ImageRequest(
                         job_id=grant.job_id,
-                        operation="generation",
+                        operation=operation,
                         prompt=prompt,
                         original_prompt=original_prompt,
-                        size=parse_size(size),
+                        size=dimensions,
+                        deadline_monotonic=deadline,
                         cancelled=halted,
                         stopped=stop.is_set,
                         on_debit=count_debit,
-                        on_dispatch=progress.record_dispatch,
+                        on_dispatch=lambda: progress.record_dispatch(len(originals)),
+                        references=originals,
+                        reference_rights=()
+                        if reference_request is None
+                        else reference_request.rights,
+                        reference_authorization=None
+                        if reference_request is None
+                        else reference_request.authorize,
+                        on_edit_media_dispatch=(
+                            None
+                            if reference_request is None
+                            else progress.record_reference_dispatch
+                        ),
                     ),
                     timeout=None if deadline is None else deadline - time.monotonic(),
                 )
@@ -241,6 +296,7 @@ __all__ = [
     "OPENAI_IMAGE_RUNTIME_REVISION",
     "OpenAIImageGenerator",
     "OpenAIImageProgress",
+    "ReferenceGenerationRequest",
     "failure_code",
     "hosted_revision",
     "openai_image_identity",

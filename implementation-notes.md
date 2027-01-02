@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Reference generation on OpenAI Images (T64 G11, R-261, R-267)
+
+Decisions 1217 and 1223 share the hosted editor fitter and the candidate batch ledger. An evaluation uses a distinct operation and ordered grants for exact originals; a production profile also needs live qualification for the operation. The profile migration keeps layout 2. A revocation observed after the debit commits blocks the send and retains the debit under the existing ledger rule. Provider/model behavior, latency and quality are unmeasured. [Operation, consent and migration](docs/note/T64-G11-reference-generation.md)
+
 ## OpenAI image candidates reserved as one batch (T64 G12, decisions 1210, 1214, R-261, R-267)
 
 The candidates of one job are reserved together before the first send, then sent with at most `openai_image.candidate_concurrency` at once (1 in the committed example). Offline evidence only, 0 live calls. [Ledger states, limits, sources](docs/note/T64-openai-candidate-batch.md)

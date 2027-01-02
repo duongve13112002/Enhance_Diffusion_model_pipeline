@@ -1,6 +1,8 @@
 # Hosted OpenAI Images fragment. Layer it over configs/dev.yaml and openai-vlm.example.yaml, whose
 # openai_vlm block holds the one OpenAI key. It is disabled and authorizes no paid image.
 openai_image:
+  reference_generation:
+    enabled: false
   edit_source_orientation: upright
   reference_transfer:
     max_edge_px: 1024

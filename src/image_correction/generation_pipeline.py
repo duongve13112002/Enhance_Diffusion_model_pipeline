@@ -1228,6 +1228,9 @@ class GeneratorLimits:
     reference_family: str | None = None
     # Provider requests one generator call may make, retries included.
     transport_attempts: int = 1
+    # This adapter accepts job uploads and owns the fitting of their exact originals.
+    original_reference_uploads: bool = False
+    reference_upload_refusal: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -3653,7 +3656,7 @@ class GenerationPipelineService:
         ``input_image`` starts the edit flow: the (optionally resized) input is the one candidate
         the correction stage edits, so ``n`` must be 1, correction must be on and the job must not
         resume (an adopted candidate has no seed to resume from). ``user_references`` condition a
-        self-hosted generator that takes references; they are never silently left out. Together
+        generator that accepts job uploads; they are never silently left out. Together
         with an ``input_image`` (E1c, decision 497) they go to the correction's editor instead,
         within ``correction.max_reference_images``; whether the configured editor takes
         references is that editor's own capability, answered when the correction runs."""
@@ -3671,8 +3674,12 @@ class GenerationPipelineService:
                 raise GenerationPipelineError("user_references_over_limit")
         elif user_references:
             limits = self._stages.limits(generator_id)
-            if limits.reference_family is None or limits.reference_limit < 1:
-                raise GenerationPipelineError("user_references_unsupported_by_generator")
+            if limits.reference_limit < 1 or (
+                limits.reference_family is None and not limits.original_reference_uploads
+            ):
+                raise GenerationPipelineError(
+                    limits.reference_upload_refusal or "user_references_unsupported_by_generator"
+                )
             if len(user_references) > limits.reference_limit:
                 raise GenerationPipelineError("user_references_over_limit")
 
@@ -5425,6 +5432,12 @@ class GenerationPipelineService:
             user_records, user_images = self._user_references(run, kb_references)
             send_images = {**images, **user_images}
             references = user_records + references
+            if generator_limits is not None and generator_limits.original_reference_uploads:
+                # The adapter fits later. Number the complete original roster for the prompt now.
+                references = tuple(
+                    row.model_copy(update={"roster_index": position})
+                    for position, row in enumerate(references, start=1)
+                )
         elif submission.user_references:
             edit_user_records, user_images = self._user_references(run, kb_references)
             send_images = {**images, **user_images}

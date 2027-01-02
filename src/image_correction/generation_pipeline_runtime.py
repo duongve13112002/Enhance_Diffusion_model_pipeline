@@ -196,7 +196,11 @@ from image_correction.generation_registry import (
     OpenAIImageGeneratorSettings,
     plan_generation_calls,
 )
-from image_correction.generation_request_images import EditSourceEnvelope, user_reference_subject
+from image_correction.generation_request_images import (
+    EditSourceEnvelope,
+    is_user_reference,
+    user_reference_subject,
+)
 from image_correction.generation_retrieval import (
     EnhancedKeywordPlan,
     GenerationKeywordSet,
@@ -294,7 +298,7 @@ from image_correction.model_memory_stage import (
     StageLimits,
 )
 from image_correction.ocr_client import text_readers_from_settings
-from image_correction.openai_image_settings import OpenAIImageSettings
+from image_correction.openai_image_settings import OpenAIImageSettings, ReferenceGrantRight
 from image_correction.openai_vlm_ledger import LedgerError
 from image_correction.planning_dispatch import PLANNER_STOP_UNUSABLE_REPLY
 from image_correction.prompt_enhancement import (
@@ -349,7 +353,10 @@ from image_correction.wait_limits import bounded_offset, bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.csv_glossary import CompiledGlossary
-    from image_correction.openai_image_generator import OpenAIImageGenerator
+    from image_correction.openai_image_generator import (
+        OpenAIImageGenerator,
+        ReferenceGenerationRequest,
+    )
     from image_correction.route_a_provider import SelectionProvider
 
 # The OpenAI image modules need the OpenAI transport packages, which a local, Gemini or Claude
@@ -674,6 +681,7 @@ class ProductionGenerationStages:
         gemini: Callable[[str], GeminiGenerator] | None = None,
         openai_image: OpenAIImageSettings | None = None,
         openai: Callable[[], OpenAIImageGenerator] | None = None,
+        openai_reference_qualified: bool = False,
         resume_job: Callable[[str], Awaitable[None]] | None = None,
         reference_verifier: ReferenceVerifyCallable | None = None,
         reference_backend: VlmBackendDefinition | None = None,
@@ -781,6 +789,7 @@ class ProductionGenerationStages:
         self._gemini_generators: dict[str, GeminiGenerator] = {}
         self._gemini_lock = asyncio.Lock()
         self._openai_image = openai_image
+        self._openai_reference_qualified = openai_reference_qualified
         self._openai_factory = openai
         self._openai_generator: OpenAIImageGenerator | None = None
         self._openai_lock = asyncio.Lock()
@@ -793,6 +802,8 @@ class ProductionGenerationStages:
         self._planner_calls_in_flight: set[str] = set()
         self._rights: dict[str, Mapping[str, AutoBundleRights]] = {}
         self._cloud_references: dict[str, tuple[GeminiReference, ...]] = {}
+        self._openai_references: dict[str, tuple[str, tuple[GenerationReferenceRecord, ...]]] = {}
+        self._openai_store_bindings: dict[str, frozenset[tuple[str, str, str, str]]] = {}
         # The local enhancement attempt's timing, kept when the stage deadline cancels it.
         self._enhancement_timing: dict[str, dict[str, Any]] = {}
 
@@ -847,9 +858,14 @@ class ProductionGenerationStages:
                 request=None,
                 prompt_limit=service.max_prompt_chars,
                 candidate_max_pixels=service.max_output_pixels,
-                # Text-to-image takes no picture: a job with matched references is capped.
-                reference_limit=0,
-                reference_max_pixels=service.max_input_pixels,
+                reference_limit=service.reference_generation_limit(
+                    qualified=self._openai_reference_qualified
+                ),
+                reference_max_pixels=(
+                    service.reference_transfer.max_decode_pixels
+                    if service.reference_generation.enabled
+                    else service.max_input_pixels
+                ),
                 roster_style=getattr(self._settings.roster_style, generator.enhancer_family),
                 openai=service,
             )
@@ -897,6 +913,12 @@ class ProductionGenerationStages:
 
     def limits(self, generator_id: str) -> GeneratorLimits:
         binding = self._binding(generator_id)
+        reference_upload_refusal = None
+        if binding.openai is not None and binding.openai.reference_generation_needs_source:
+            from image_correction.openai_image_backend import ImageCode
+            from image_correction.openai_image_generator import failure_code
+
+            reference_upload_refusal = failure_code(ImageCode.REFERENCE_SOURCE_REQUIRED)
         return GeneratorLimits(
             identity=binding.identity,
             reference_limit=binding.reference_limit,
@@ -910,6 +932,8 @@ class ProductionGenerationStages:
                 else (binding.request.seed_minimum(), binding.request.max_seed)
             ),
             transport_attempts=1 if binding.openai is None else 1 + binding.openai.max_retries,
+            original_reference_uploads=binding.openai is not None and binding.reference_limit > 0,
+            reference_upload_refusal=reference_upload_refusal,
         )
 
     def plan_calls(self, generator_id: str, n: int, seed: int | None) -> tuple[GenerationCall, ...]:
@@ -1801,7 +1825,7 @@ class ProductionGenerationStages:
         # reference, so every matched one is dropped and the job is capped; a self-hosted
         # generator and the rights-checked mode keep the local route.
         cloud_route = target is not None and (
-            target.openai is not None
+            (target.openai is not None and not target.reference_limit)
             or (target.gemini is not None and target.gemini.cloud_references == "forbidden")
         )
         outcome = retrieve_generation_references(
@@ -2111,6 +2135,10 @@ class ProductionGenerationStages:
         """
 
         rights: dict[str, AutoBundleRights] = {}
+        bindings: set[tuple[str, str, str, str]] = set()
+        track_bindings = (
+            self._openai_image is not None and self._openai_image.reference_generation.enabled
+        )
         if outcome.service_bundle_bytes is not None and outcome.bundle.references:
             try:
                 # The same depth-bounded, duplicate-key-rejecting parser the stored bundle gets.
@@ -2126,10 +2154,21 @@ class ProductionGenerationStages:
                     for entry in keyword.entries:
                         if rights.setdefault(entry.record_id, entry.rights) != entry.rights:
                             conflicted.add(entry.record_id)
+                        if track_bindings and job_id == service.job_id == outcome.bundle.job_id:
+                            bindings.add(
+                                (
+                                    entry.record_id,
+                                    entry.binding.reference_asset_id,
+                                    entry.binding.reference_version_id,
+                                    entry.blob.blob_id,
+                                )
+                            )
                 for record_id in conflicted:
                     del rights[record_id]
         with self._job_lock:
             self._rights[job_id] = rights
+            if track_bindings:
+                self._openai_store_bindings[job_id] = frozenset(bindings)
 
     async def _gemini_generator(self, generator_id: str) -> GeminiGenerator:
         """The one generator of this id, built on first use (never per job)."""
@@ -2466,6 +2505,12 @@ class ProductionGenerationStages:
             **budget.evidence(),
             "generator_prompt_tokens": self._require_fit(budget, final),
         }
+        if binding.openai is not None and binding.reference_limit:
+            with self._job_lock:
+                self._openai_references[context.job_id] = (
+                    submission.sha256(),
+                    references if send else (),
+                )
         return PromptOutcome(
             generator_prompt=final,
             enhanced_prompt=enhanced,
@@ -2662,6 +2707,62 @@ class ProductionGenerationStages:
                 self._openai_generator = generator
             return self._openai_generator
 
+    def _openai_reference_request(
+        self, context: StageContext, references: Sequence[bytes]
+    ) -> ReferenceGenerationRequest:
+        from image_correction.openai_image_backend import ImageCode
+        from image_correction.openai_image_generator import ReferenceGenerationRequest, failure_code
+
+        with self._job_lock:
+            staged = self._openai_references.get(context.job_id)
+        originals = tuple(references)
+        if staged is None or staged[0] != context.submission.sha256():
+            raise GeneratorCallError(failure_code(ImageCode.REFERENCE_JOB_UNBOUND))
+        _, roster = staged
+        if tuple(hashlib.sha256(data).hexdigest() for data in originals) != tuple(
+            row.blob_id for row in roster
+        ):
+            raise GeneratorCallError(failure_code(ImageCode.REFERENCE_ORIGINAL_MISMATCH))
+        users = tuple(row.blob_id for row in roster if is_user_reference(row))
+        stores = tuple(row for row in roster if not is_user_reference(row))
+        rights: tuple[ReferenceGrantRight, ...] = tuple(
+            "user_approved" if is_user_reference(row) else "store_approved" for row in roster
+        )
+
+        def authorize() -> ImageCode | None:
+            submission = context.submission
+            if (
+                self._cloud_authorized is not True
+                or submission.allow_cloud is not True
+                or submission.requested.allow_cloud is not True
+            ):
+                return ImageCode.USER_REFERENCE_CONSENT_REQUIRED if users else ImageCode.FORBIDDEN
+            if (
+                submission.requested.user_references != submission.user_references
+                or users != tuple(row.sha256 for row in submission.user_references or ())
+                or users != tuple(row.sha256 for row in context.user_references)
+            ):
+                return ImageCode.USER_REFERENCE_CONSENT_REQUIRED
+            with self._job_lock:
+                if self._openai_references.get(context.job_id) is not staged:
+                    return ImageCode.REFERENCE_JOB_UNBOUND
+                bindings = self._openai_store_bindings.get(context.job_id, frozenset())
+            for row in stores:
+                identity = (
+                    row.record_id,
+                    row.reference_asset_id,
+                    row.reference_version_id,
+                    row.blob_id,
+                )
+                if identity not in bindings or self.canvas_cloud_withhold_reason(context, row):
+                    return ImageCode.STORE_REFERENCE_NOT_GRANTED
+            return None
+
+        refusal = authorize()
+        if refusal is not None:
+            raise GeneratorCallError(failure_code(refusal))
+        return ReferenceGenerationRequest(originals, rights, authorize)
+
     async def _generate_openai(
         self,
         context: StageContext,
@@ -2672,13 +2773,24 @@ class ProductionGenerationStages:
     ) -> GeneratedChunk:
         """``call.n`` paid OpenAI images. No other generator is tried after a failure."""
 
-        from image_correction.openai_image_backend import OpenAIImageError
+        from image_correction.openai_image_backend import ImageCode, OpenAIImageError
         from image_correction.openai_image_generator import OpenAIImageProgress, failure_code
 
         if context.submission.allow_cloud is not True:
             raise GeneratorCallError("cloud_not_allowed")
+        service = binding.openai
+        assert service is not None
+        reference_request = None
         if references:
-            raise GeneratorCallError("openai_image_references_unsupported")
+            if service.reference_generation_needs_source:
+                raise GeneratorCallError(failure_code(ImageCode.REFERENCE_SOURCE_REQUIRED))
+            if not binding.reference_limit:
+                raise GeneratorCallError(failure_code(ImageCode.REFERENCES_UNSUPPORTED))
+            reference_request = await run_non_abandonable_thread(
+                self._openai_reference_request, context, references
+            )
+        elif context.submission.user_references:
+            raise GeneratorCallError(failure_code(ImageCode.USER_REFERENCE_CONSENT_REQUIRED))
         geometry = context.output_geometry
         size = context.submission.size if geometry is None else geometry.size
         if size is None:
@@ -2727,6 +2839,7 @@ class ProductionGenerationStages:
                 progress=progress,
                 deadline=context.deadline_monotonic,
                 cancelled=context.cancelled if context.stopped is None else context.stopped,
+                reference_request=reference_request,
             )
             outcome = "completed"
         except OpenAIImageError as error:
@@ -2742,6 +2855,7 @@ class ProductionGenerationStages:
             entry["ledger_debits"] = progress.debits
             entry["images_completed"] = len(progress.completed)
             entry["candidates"] = progress.evidence()
+            entry["cloud_references"] = progress.reference_evidence()
             if outcome == "interrupted" and progress.completed and context.salvage is not None:
                 context.salvage(chunk("generator_interrupted"))
         entry["failure"] = failure
@@ -3174,6 +3288,8 @@ class ProductionGenerationStages:
         with self._job_lock:
             self._rights.pop(job_id, None)
             self._cloud_references.pop(job_id, None)
+            self._openai_references.pop(job_id, None)
+            self._openai_store_bindings.pop(job_id, None)
             self._enhancement_timing.pop(job_id, None)
             verifier_record = self._verifier_records.pop(job_id, None)
             self._count_projection_resumed.discard(job_id)
@@ -3525,6 +3641,10 @@ def build_production_stages(
         ),
         openai_image=settings.openai_image,
         openai=openai_generator,
+        openai_reference_qualified=(
+            settings.openai_image is not None
+            and settings.openai_image.reference_generation_qualified(resolved.project_paths)
+        ),
         verifier_source=verifier_source,
         resume_job=_claude_resume_hook(resolved),
         reference_verifier=reference_verifier,
