@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
+import json
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -55,10 +56,13 @@ from image_correction.mark_inventory import (
     CODE_FRAME,
     CODE_GENERATED_SOURCE_PROOF,
     CODE_JOB_MISBOUND,
+    CODE_KIND_OVER_LIMIT,
+    CODE_MARKS_OVER_LIMIT,
     CODE_NOT_ATTESTED,
     CODE_OVER_BOUND,
     CODE_REPLY_INVALID,
     MARK_COMPARE_TEMPLATE_ID,
+    MAX_KIND_CHARACTERS,
     CloudMarkJudge,
     MarkInventoryCapability,
     compare_response_schema,
@@ -261,6 +265,153 @@ def test_a_reply_bound_to_another_request_is_no_evidence(
     deployed = deploy(lane, tmp_path, monkeypatch, [foreign])
     reading, _ = run(capability(deployed))
     assert (reading.status, reading.reason) == ("failed", CODE_REPLY_INVALID)
+
+
+# --- the limits of the inventory reply -----------------------------------------------------------
+
+
+def one_kind(kind: str) -> lanes.Reply:
+    return inventory_reply([("logo", OUTSIDE), (kind, INSIDE)])
+
+
+@pytest.mark.parametrize("wire", WIRES)
+def test_every_lane_tells_the_model_the_kind_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire: str
+) -> None:
+    lane, _, chat = wire.partition("-")
+    deployed = deploy(
+        lane,
+        tmp_path,
+        monkeypatch,
+        [inventory_reply([])],
+        **({"chat": True} if chat else {}),
+    )
+    systems: list[str] = []
+    judge = capability(deployed).judge
+    asked = type(judge).ask
+
+    def ask(self: Any, **options: Any) -> tuple[str, str]:
+        systems.append(options["system_text"])
+        return asked(self, **options)
+
+    monkeypatch.setattr(type(judge), "ask", ask)
+    capability(deployed).inventory(JOB, SOURCE, deadline_monotonic=FAR)
+    assert f"at most {MAX_KIND_CHARACTERS} characters" in systems[0]
+    if lane == "openai":
+        # The sent request itself: the schema lost the limit, the instruction text holds it.
+        sent = json.dumps(deployed.calls[0])
+        assert "maxLength" not in sent
+        assert f"at most {MAX_KIND_CHARACTERS} characters" in sent
+        assert f'"maxItems": {4 + 1}' in sent
+
+
+@pytest.mark.parametrize("wire", WIRES)
+# A character outside the BMP counts once, as JSON Schema counts it.
+@pytest.mark.parametrize("letter", ["k", "é", "\U0001f985"], ids=["ascii", "accent", "astral"])
+def test_a_kind_at_the_limit_is_read_and_a_longer_one_is_refused_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire: str, letter: str
+) -> None:
+    lane, _, chat = wire.partition("-")
+    options: dict[str, Any] = {"chat": True} if chat else {}
+    limit = letter * MAX_KIND_CHARACTERS
+    fits = deploy(
+        lane,
+        tmp_path / "fits",
+        monkeypatch,
+        [one_kind(limit), compare_reply(KEPT)],
+        **options,
+    )
+    reading, verdict = run(capability(fits))
+    assert (reading.status, reading.marks[1].kind) == ("complete", limit)
+    assert verdict.reason == CODE_NOT_ATTESTED
+    long = deploy(lane, tmp_path / "long", monkeypatch, [one_kind(limit + letter)], **options)
+    reading, verdict = run(capability(long))
+    reason = f"{CODE_KIND_OVER_LIMIT}:{MAX_KIND_CHARACTERS + 1}:{MAX_KIND_CHARACTERS}"
+    assert (reading.status, reading.reason, reading.marks) == ("failed", reason, ())
+    assert (verdict.outcome, verdict.reason) == (SourceMarkOutcome.UNVERIFIED, reason)
+    assert verdict.calls == len(long.calls) == long.debits() == 1
+    assert letter * 2 not in repr((reading, verdict))
+
+
+@pytest.mark.parametrize("wire", WIRES)
+def test_more_marks_than_the_schema_allows_are_refused_by_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire: str
+) -> None:
+    lane, _, chat = wire.partition("-")
+    marks = [("logo", (0, 0, index + 1, 8)) for index in range(6)]
+    deployed = deploy(
+        lane,
+        tmp_path,
+        monkeypatch,
+        [inventory_reply(marks)],
+        max_marks=4,
+        **({"chat": True} if chat else {}),
+    )
+    reading, verdict = run(capability(deployed))
+    assert reading.reason == verdict.reason == f"{CODE_MARKS_OVER_LIMIT}:6:5"
+    assert verdict.outcome is SourceMarkOutcome.UNVERIFIED
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_an_over_long_kind_is_named_when_the_reply_is_also_over_the_byte_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lane: str
+) -> None:
+    deployed = deploy(lane, tmp_path, monkeypatch, [one_kind("k" * 300)], max_response_bytes=256)
+    reading, _ = run(capability(deployed))
+    assert reading.reason == f"{CODE_KIND_OVER_LIMIT}:300:{MAX_KIND_CHARACTERS}"
+
+
+@pytest.mark.parametrize("lane", LANES)
+@pytest.mark.parametrize("broken", ["binding", "json", "box"])
+def test_a_reply_refused_for_another_reason_names_no_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lane: str, broken: str
+) -> None:
+    def reply(asked: dict[str, Any]) -> str:
+        if broken == "box":
+            # The kind is exactly at its limit; only the box is wrong.
+            return inventory_reply([("k" * MAX_KIND_CHARACTERS, (1, 2, 3))])(asked)
+        if broken == "binding":
+            asked = asked | {"request_sha256": "0" * 64}
+        text = one_kind("k" * (MAX_KIND_CHARACTERS + 1))(asked)
+        return text[:-1] if broken == "json" else text
+
+    deployed = deploy(lane, tmp_path, monkeypatch, [reply])
+    reading, _ = run(capability(deployed))
+    assert (reading.status, reading.reason) == ("failed", CODE_REPLY_INVALID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lane", LANES)
+async def test_the_gate_record_names_the_over_long_kind_without_its_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lane: str
+) -> None:
+    kind = "quokka " * 20
+    deployed = deploy(lane, tmp_path, monkeypatch, [one_kind(kind)])
+    checker = CandidateTextChecker(ocr_settings(), lambda: ())
+
+    async def read(data: bytes, **_: Any) -> TextReads:
+        """Labelled OCR double: both pictures keep the same sign."""
+        kept = (TextMark("EXIT", (0, 200, 40, 240)),)
+        return TextReads(hashlib.sha256(data).hexdigest(), SIZE, (TextRead("reader-1", kept),))
+
+    monkeypatch.setattr(checker, "read", read)
+    shadow = TextMarkShadow(checker, 8, inventory=capability(deployed), enforce=True)
+    async with own_text_mark_shadow():
+        started = shadow.start(SOURCE, MASK)
+        assert started is not None
+        source = shadow.with_marks(JOB, started, SOURCE, deadline_monotonic=FAR)
+        record = await asyncio.to_thread(
+            shadow.enforce_record,
+            JOB,
+            source,
+            CANDIDATE,
+            source_sha256=SOURCE.descriptor.sha256,
+            candidate_sha256=CANDIDATE.descriptor.sha256,
+            deadline_monotonic=FAR,
+        )
+    assert record.outcome is record.non_text_outcome is SourceMarkOutcome.UNVERIFIED
+    assert record.non_text_reason == f"{CODE_KIND_OVER_LIMIT}:{len(kind)}:{MAX_KIND_CHARACTERS}"
+    assert "quokka" not in record.model_dump_json()
 
 
 # --- authority ---------------------------------------------------------------------------------

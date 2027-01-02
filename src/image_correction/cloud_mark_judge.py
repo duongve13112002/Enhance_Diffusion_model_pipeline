@@ -46,6 +46,7 @@ from image_correction.mark_inventory import (
     CloudMarkCallError,
     CloudMarkJudge,
     compare_response_schema,
+    inventory_over_limit,
     inventory_request_sha256,
     inventory_response_schema,
     parse_compare_reply,
@@ -386,17 +387,33 @@ class OpenAIMarkJudge(_LaneJudge):
             images=images,
             identity=identity,
         )
-        reply = await provider.complete(
-            request,
-            _accept_any,
-            job_id=scope.job_id,
-            deadline=call.handoff(),
-            role_cap=self._cap,
-            seen=seen,
-            send_once=True,
-            is_active=call.active,
-            dispatch_is_active=call.current,
-        )
+        received: list[str] = []
+        try:
+            reply = await provider.complete(
+                request,
+                _accept_any,
+                job_id=scope.job_id,
+                deadline=call.handoff(),
+                role_cap=self._cap,
+                seen=seen,
+                send_once=True,
+                capture_text=received.append,
+                is_active=call.active,
+                dispatch_is_active=call.current,
+            )
+        except PlannerProviderError as error:
+            # This transport validates the reply itself and names no cause, so measure it here.
+            if (
+                error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+                and call.revision == MARK_INVENTORY_TEMPLATE_ID
+                and received
+            ):
+                reason = inventory_over_limit(
+                    received[-1], request_sha256=call.key, schema=call.schema
+                )
+                if reason is not None:
+                    raise CloudMarkCallError(sent=seen.sent, invalid=True, reason=reason) from None
+            raise
         if reply.identity_verified is not True or not reply.ledger_call_id:
             raise ProviderSetupError("the OpenAI mark reply has no current binding")
         return reply.content, reply.sha256
