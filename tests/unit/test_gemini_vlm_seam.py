@@ -151,6 +151,8 @@ def complete(provider: Any, request: ProviderRequest) -> Any:
 def test_the_claude_provider_refuses_images_before_it_touches_a_controller() -> None:
     # No controller exists on this instance: the refusal must precede every use of it.
     provider = object.__new__(ClaudeVlmProvider)
+    # Only the role is set: the refusal reads it (the reference judge alone takes pictures).
+    provider._role = "planner"
     request = request_with((ProviderImage("source", "image/png", SECRET_BYTES),))
 
     with pytest.raises(ProviderSetupError, match="no images"):

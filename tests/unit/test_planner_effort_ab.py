@@ -147,11 +147,16 @@ def test_each_arm_profile_validates_and_makes_only_the_pre_registered_calls(
     assert claude.max_output_tokens == 16384
     assert claude.ledger.path == "./runs/claude-provider/call-ledger-planner-effort-ab.sqlite3"
     assert claude.evidence_directory == "./runs/claude-provider/evidence-planner-effort-ab"
-    # Only the planner row asks for summaries; every other role keeps its text omitted.
-    others = [
-        getattr(claude.role_inference, name).thinking_display
+    # Only the planner row asks for summaries; every other declared role keeps its text omitted.
+    # The opt-in rows of T64 (slices B and C) are absent from this profile.
+    rows = {
+        name: getattr(claude.role_inference, name)
         for name in type(claude.role_inference).model_fields
-        if name != "planner"
+    }
+    absent = {name for name, row in rows.items() if row is None}
+    assert absent <= {"edit_concept_select", "reference_judge", "mark_inventory"}
+    others = [
+        row.thinking_display for name, row in rows.items() if name != "planner" and row is not None
     ]
     assert set(others) == {"omitted"}
 
