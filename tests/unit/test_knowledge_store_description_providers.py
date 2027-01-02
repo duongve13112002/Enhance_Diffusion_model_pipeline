@@ -31,6 +31,7 @@ from image_correction.openai_vlm_ledger import JobLimitError, OpenAILedger, maxi
 from image_correction.openai_vlm_provider import OpenAIVlmProvider
 from image_correction.openai_vlm_settings import OpenAIVlmSettings, load_codec
 from image_correction.paths import ProjectPaths
+from image_correction.requirement_ledger import PlannerAttemptOutcome
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.secrets import LoadedSecret, SecretLoadError
 from image_correction.vlm_provider_ids import DESCRIBE_ROLE
@@ -100,7 +101,9 @@ def test_claude_description_spend_and_replan(project_tmp: Path, fault: str) -> N
     @contextmanager
     def sender() -> Iterator[ClaudeDescriptionSender]:
         yield ClaudeDescriptionSender(
-            adapter, SimpleNamespace(project_paths=ProjectPaths(root)), 2.5
+            adapter,
+            SimpleNamespace(project_paths=ProjectPaths(root)),
+            configured.request_timeout_seconds,
         )
 
     def run(approval: str) -> Any:
@@ -259,7 +262,8 @@ def test_openai_description_spend_and_replan(
 
     @contextmanager
     def sender() -> Iterator[OpenAIDescriptionSender]:
-        yield OpenAIDescriptionSender(adapter, 2.5)
+        # The SDK does platform setup before reaching the offline transport.
+        yield OpenAIDescriptionSender(adapter, adapter.timeout_seconds)
 
     def run(approval: str, selected: Any = schedule) -> Any:
         return journal.run_descriptions(
@@ -287,8 +291,9 @@ def test_openai_description_spend_and_replan(
         run(remaining.sha256)
         assert len(http_calls) == 2
         return
-    with pytest.raises(PlannerProviderError):
+    with pytest.raises(PlannerProviderError) as caught:
         run(schedule.sha256)
+    assert caught.value.outcome is PlannerAttemptOutcome.RATE_LIMITED
     _, held = journal.inspect_descriptions(root, policy, schedule)
     assert len(held) == 1 and len(http_calls) == 2
     journal.resolve_description_call(root, policy, held[0]["claim_id"], "release")
