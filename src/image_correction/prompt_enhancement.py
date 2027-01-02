@@ -46,7 +46,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
@@ -103,6 +103,7 @@ from .requirement_ledger import (
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
     RequirementLedger,
     RequirementPlannerPayload,
     analyse_planner_reply,
@@ -320,6 +321,7 @@ class LedgerExtractionLimits:
     # When set, candidate extraction asks for V27's additional language fields and the
     # candidate ledger carries the same record the planner's ledger does.
     language_fields_max_quote_characters: int | None = None
+    merged_check_output_tokens: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         bound = self.language_fields_max_quote_characters
@@ -995,6 +997,15 @@ class ClaudePrimaryRewriteRoute:
 # profile's ``max_output_tokens``; generation then uses the plain prompt (decision 186).
 REWRITE_OUTPUT_TRUNCATED: Final = "rewrite_output_truncated"
 
+# The ledger's reservation refusal codes (the merged edit check keeps its own copy).
+_ESCALATION_BUDGET_REFUSALS: Final = frozenset(
+    {
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
+    }
+)
+
 
 def _rewrite_cut_record(
     error: Exception, bound: int | None, *, openai_wire_api: str | None = None
@@ -1008,7 +1019,6 @@ def _rewrite_cut_record(
     """
 
     from .qwen_client import QwenClientError
-    from .requirement_ledger import PlannerEscalationFailureCode
     from .requirement_planner import PlannerProviderError
 
     if bound is None:
@@ -1207,6 +1217,15 @@ class PromptEnhancer:
                     if planner.language_fields.mode == "required"
                     else None
                 ),
+                merged_check_output_tokens={
+                    provider_id: block.max_output_tokens
+                    for provider_id, block in (
+                        (PROVIDER_CLAUDE, resolved.settings.claude),
+                        (PROVIDER_GEMINI, resolved.settings.gemini_vlm),
+                        (PROVIDER_OPENAI, resolved.settings.openai_vlm),
+                    )
+                    if block is not None
+                },
             )
         )
         # The pool belongs to the planner profile, so its cleanup budget bounds ours.
@@ -1932,7 +1951,6 @@ class PromptEnhancer:
         from .openai_audit_enhancement import ENHANCEMENT_STAGE, EnhancementClient, role_provider
         from .openai_vlm_ledger import LedgerError
         from .openai_vlm_settings import Mode
-        from .requirement_ledger import PlannerEscalationFailureCode
         from .requirement_planner import PlannerProviderError
         from .resources import run_non_abandonable_thread
         from .vlm_providers import ProviderSetupError
@@ -1971,7 +1989,7 @@ class PromptEnhancer:
             if error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
                 # ``_calls`` names a cut rewrite. Here the check of the rewrite was cut.
                 return None, "openai_enhancement_" + error.escalation_failure_code.value
-            if error.escalation_failure_code is not None:
+            if error.escalation_failure_code in _ESCALATION_BUDGET_REFUSALS:
                 return None, "openai_enhancement_budget_exhausted"
             if error.outcome == PlannerAttemptOutcome.DEADLINE_EXCEEDED:
                 return None, "refused_deadline_exceeded"
@@ -2119,7 +2137,6 @@ class PromptEnhancer:
         from .claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeLedgerError
         from .claude_capabilities import ClaudeSetupError
         from .claude_escalation import ClaudePrimaryRewriteClient
-        from .requirement_ledger import PlannerEscalationFailureCode
         from .requirement_planner import PlannerProviderError
 
         route = self._claude_primary
@@ -2878,6 +2895,7 @@ class PromptEnhancer:
             from .merged_vlm_equivalence import CANDIDATE_STAGE
             from .merged_vlm_service import MergedEscalationError
 
+            descriptor = None
             try:
                 remaining = work_deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
@@ -2895,11 +2913,17 @@ class PromptEnhancer:
                     finally:
                         lineage["verification_calls"] = session.sent
             except MergedEscalationError as error:
-                return None, (
-                    "candidate_check_budget_exhausted"
-                    if error.escalation_failure_code is not None
-                    else error.code
-                )
+                if error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
+                    if descriptor is not None:
+                        provider_id = descriptor.provider_id
+                        lineage["candidate_check_output_bound"] = {
+                            "provider_id": provider_id,
+                            "max_output_tokens": limits.merged_check_output_tokens.get(provider_id),
+                        }
+                    return None, "candidate_check_output_truncated"
+                if error.escalation_failure_code in _ESCALATION_BUDGET_REFUSALS:
+                    return None, "candidate_check_budget_exhausted"
+                return None, error.code
             return candidate_ledger_from_reply(
                 envelope,
                 reply.content,

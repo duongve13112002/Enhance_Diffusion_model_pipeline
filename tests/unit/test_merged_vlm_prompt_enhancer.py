@@ -17,8 +17,9 @@ import hashlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from hypothesis import given, settings
@@ -32,9 +33,15 @@ from image_correction.merged_vlm_generation import (
     MergedGenerationPlan,
     MergedGenerationStep,
 )
-from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE, MergedStep
+from image_correction.merged_vlm_service import (
+    MERGED_VLM_UNAVAILABLE,
+    MergedEscalationError,
+    MergedStep,
+)
 from image_correction.prompt_enhancement import check_structured_edit_candidate
 from image_correction.prompts import PromptFormat
+from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
+from image_correction.requirement_planner import PlannerProviderDescriptor, PlannerProviderKind
 from tests.support.model_text import FIXTURE_WRITER, reading_job
 from tests.unit.merged_vlm_service_doubles import (
     DESCRIPTOR,
@@ -65,7 +72,7 @@ def _run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
-def check_session_for(harness: GenHarness) -> Any:
+def check_session_for(harness: GenHarness, descriptor: PlannerProviderDescriptor) -> Any:
     """Labelled double of the dispatch-bound rewrite-check session (``merged_check_session``).
 
     A VLM check of a merged candidate runs only inside the session the merged service leases for
@@ -76,16 +83,19 @@ def check_session_for(harness: GenHarness) -> Any:
     @asynccontextmanager
     async def open_session(_remaining: float) -> AsyncIterator[Any]:
         harness.entered += 1
-        session = SimpleNamespace(descriptor=DESCRIPTOR, sent=0)
+        session = SimpleNamespace(descriptor=descriptor, sent=0)
 
         async def complete(**kwargs: Any) -> Any:
             harness.calls.append({**kwargs, "images": ()})
-            session.sent += 1
             content = harness.script[kwargs["stage"]].pop(0)
+            if isinstance(content, MergedEscalationError):
+                session.sent += int(content.sent)
+                raise content
+            session.sent += 1
             return SimpleNamespace(
                 content=content,
                 sha256=hashlib.sha256(content.encode()).hexdigest(),
-                model_id=DESCRIPTOR.model_id,
+                model_id=descriptor.model_id,
                 call_id=None,
             )
 
@@ -109,6 +119,7 @@ def merged(
     references: tuple[Any, ...] = (),
     ledger: Any = "default",
     stated: tuple[EnhancerImageReference, ...] = (),
+    check_descriptor: PlannerProviderDescriptor = DESCRIPTOR,
     **settings_updates: Any,
 ) -> tuple[Any, GenHarness]:
     """One merged-candidate check; returns the enhancement result and the scripted harness."""
@@ -134,7 +145,9 @@ def merged(
                 generator_family="flux2",
                 merged_candidate=candidate,
                 merged_structured_only=structured_only,
-                merged_check_session=None if structured_only else check_session_for(harness),
+                merged_check_session=(
+                    None if structured_only else check_session_for(harness, check_descriptor)
+                ),
                 merged_image_references=None if candidate is None else stated,
                 merged_writer_identity=FIXTURE_WRITER,
             )
@@ -243,6 +256,99 @@ def test_the_merged_check_extracts_once_and_refuses_added_requirements() -> None
     assert result.lineage["merged_candidate_check"] == "structured_then_vlm"
     assert len(harness.calls) == 1 and harness.calls[0]["stage"] == CANDIDATE_STAGE
     assert harness.calls[0]["images"] == () and harness.entered == harness.closed == 1
+
+
+@pytest.mark.parametrize(
+    ("provider", "bound"),
+    [
+        (PlannerProviderKind.CLAUDE, 1947),
+        (PlannerProviderKind.GEMINI, 2103),
+        (PlannerProviderKind.OPENAI, 2509),
+    ],
+)
+@pytest.mark.parametrize(
+    ("code", "reason", "sent"),
+    [
+        (PlannerEscalationFailureCode.BUDGET_EXHAUSTED, "candidate_check_budget_exhausted", False),
+        (
+            PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+            "candidate_check_budget_exhausted",
+            False,
+        ),
+        (
+            PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
+            "candidate_check_budget_exhausted",
+            False,
+        ),
+        (PlannerEscalationFailureCode.OUTPUT_TRUNCATED, "candidate_check_output_truncated", True),
+        (cast(PlannerEscalationFailureCode, "future_refusal"), "fixture_provider_refused", False),
+        (None, "fixture_provider_refused", False),
+    ],
+)
+def test_merged_check_distinguishes_budget_refusal_from_cut_reply(
+    provider: PlannerProviderKind,
+    bound: int,
+    code: PlannerEscalationFailureCode | None,
+    reason: str,
+    sent: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    provider_id = provider.value
+    refusal = MergedEscalationError(
+        "fixture_provider_refused",
+        PlannerAttemptOutcome.RESPONSE_FAILURE if sent else PlannerAttemptOutcome.PROVIDER_FAILURE,
+        escalation_failure_code=code,
+        sent=sent,
+    )
+    harness = GenHarness({CANDIDATE_STAGE: [refusal]})
+    limits = harness.enhancer._limits
+    assert limits is not None
+    monkeypatch.setattr(
+        harness.enhancer,
+        "_limits",
+        replace(limits, merged_check_output_tokens={provider_id: bound}),
+    )
+    result, _ = merged(
+        NATURAL,
+        "a red fox at twilight",
+        harness=harness,
+        structured_only=False,
+        fmt=PromptFormat.NATURAL_LANGUAGE,
+        check_descriptor=DESCRIPTOR.model_copy(
+            update={"provider_id": provider_id, "provider_kind": provider}
+        ),
+    )
+
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == reason
+    assert result.lineage["verification_calls"] == int(sent)
+    if code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
+        assert result.lineage["candidate_check_output_bound"] == {
+            "provider_id": provider_id,
+            "max_output_tokens": bound,
+        }
+    else:
+        assert "candidate_check_output_bound" not in result.lineage
+
+
+def test_merged_check_still_accepts_a_reply_with_the_same_requirements() -> None:
+    candidate = "twilight, a red fox"
+    bindings = {1: (0,)}
+    harness = GenHarness({CANDIDATE_STAGE: [reply(NATURAL_ITEMS, bindings=bindings)]})
+
+    result, _ = merged(
+        NATURAL,
+        candidate,
+        harness=harness,
+        structured_only=False,
+        fmt=PromptFormat.NATURAL_LANGUAGE,
+        ledger=trusted_ledger(NATURAL, NATURAL_ITEMS, bindings=bindings),
+    )
+
+    assert result.enhanced_prompt == candidate
+    assert result.lineage["verified"] is True
+    assert result.lineage["verification_calls"] == 1
+    assert "candidate_check_output_bound" not in result.lineage
 
 
 def test_the_vlm_check_still_rejects_a_negation_the_candidate_dropped() -> None:
