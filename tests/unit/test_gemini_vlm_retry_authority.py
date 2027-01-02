@@ -32,6 +32,7 @@ from image_correction.gemini_vlm_ledger import (
     GeminiVlmCallLedger,
     GeminiVlmLedgerError,
     GeminiVlmPeriodEndedError,
+    GeminiVlmReservation,
 )
 from image_correction.gemini_vlm_manifest import gemini_manifest_document, parse_gemini_job_manifest
 from image_correction.gemini_vlm_provider import (
@@ -593,6 +594,7 @@ def test_a_retry_that_reached_the_transport_stays_charged(
 
 # The worst case of one call of the rig, and the price of the usage its reply reports.
 WORST_USD, REPLY_USD = 0.00212, 0.00015
+HANDOFF_TEST_WAIT_SECONDS = 30
 
 
 def spent_usd(rig: Any) -> float:
@@ -761,6 +763,97 @@ def test_a_withdrawal_that_holds_the_lock_first_is_seen_by_the_waiting_handoff(
 
     assert rig.behaviour.sends == attempt and charged(rig) == attempt
     assert rig.states()[-1] == "cancelled"
+
+
+@pytest.mark.parametrize("attempt", [0, 1], ids=["first", "retry"])
+@pytest.mark.parametrize(
+    ("ending", "guarded"),
+    [
+        pytest.param("cancel", False, id="cancel-unguarded"),
+        pytest.param("cancel", True, id="cancel-guarded"),
+        pytest.param("deadline", False, id="deadline-unguarded"),
+        pytest.param("deadline", True, id="deadline-guarded"),
+        pytest.param("stop", True, id="stop-guarded"),
+    ],
+)
+def test_an_attempt_ending_while_recheck_waits_for_a_writer_is_released(
+    project_tmp: Path,
+    clock: LoopClock,
+    monkeypatch: pytest.MonkeyPatch,
+    attempt: int,
+    ending: str,
+    guarded: bool,
+) -> None:
+    """Interrupt the provider at BEGIN IMMEDIATE while a second handle owns the write lock."""
+
+    script = Script(limited("1"), response()) if attempt else Script(response())
+    retry_settings: dict[str, Any] = {RETRIES: 1}
+    rig = make_rig(project_tmp, script, **retry_settings)
+    other = regrant(project_tmp, {}, list(range(8)))
+    ready, locked, beginning = (threading.Event() for _ in range(3))
+    recheck, connect = rig.ledger.recheck, rig.ledger._sqlite.connect
+
+    def trace(sql: str) -> None:
+        if sql == "BEGIN IMMEDIATE":
+            beginning.set()
+
+    def traced_connect(*args: Any, **kwargs: Any) -> Any:
+        connection = connect(*args, **kwargs)
+        if locked.is_set():
+            connection.set_trace_callback(trace)
+        return connection
+
+    def paused_recheck(reservation: GeminiVlmReservation) -> None:
+        if (reservation.follows is not None) == bool(attempt):
+            ready.set()
+            assert locked.wait(HANDOFF_TEST_WAIT_SECONDS)
+        recheck(reservation)
+
+    monkeypatch.setattr(rig.ledger._sqlite, "connect", traced_connect)
+    monkeypatch.setattr(rig.ledger, "recheck", paused_recheck)
+
+    async def end_at_the_lock() -> BaseException:
+        active = True
+        guard = (lambda: active) if guarded else None
+        deadline_seconds = 10.0
+        task = asyncio.create_task(
+            one_call(rig, clock, deadline_seconds=deadline_seconds, is_active=guard)
+        )
+        assert await asyncio.to_thread(ready.wait, HANDOFF_TEST_WAIT_SECONDS)
+        with other._transaction():
+            locked.set()
+            assert await asyncio.to_thread(beginning.wait, HANDOFF_TEST_WAIT_SECONDS)
+            assert not task.done() and script.sends == attempt
+            if ending == "cancel":
+                task.cancel()
+            elif ending == "deadline":
+                clock.now += deadline_seconds
+                wait_until = time.monotonic() + HANDOFF_TEST_WAIT_SECONDS
+                while not task.cancelling():
+                    assert time.monotonic() < wait_until
+                    await asyncio.sleep(0)
+            else:
+                active = False
+        try:
+            await task
+        except (asyncio.CancelledError, PlannerProviderError) as error:
+            return error
+        pytest.fail("the attempt completed after it was interrupted")
+
+    error = asyncio.run(end_at_the_lock())
+
+    if ending == "cancel":
+        assert isinstance(error, asyncio.CancelledError)
+    else:
+        assert isinstance(error, PlannerProviderError)
+        assert error.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
+    expected = (
+        (1, 1, WORST_USD, ["api_error", "cancelled"])
+        if attempt
+        else (0, 0, 0.0, ["cancelled", "cancelled"])
+    )
+    observed = (script.sends, charged(rig), spent_usd(rig), rig.states())
+    assert observed == expected, repr(observed)
 
 
 def test_only_a_row_this_ledger_object_marked_is_handed_off(project_tmp: Path) -> None:

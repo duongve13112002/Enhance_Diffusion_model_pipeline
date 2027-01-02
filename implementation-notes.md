@@ -46,7 +46,7 @@ Residuals:
 - The preview of `sam_concept` compares calls with a limit that counts attempts, so it can promise one call too many; the reservation still refuses it before a send.
 - Evidence bound to hash scopes that contain the provider, ledger, settings or `config.py` is stale.
 
-**Merged with retries off, one open finding (decision 1248).** The fourth review failed on one P2 and passed every other point: in a ledger that holds retries, an unguarded first attempt that is cancelled or runs out of time during the last grant check stays charged although nothing was sent (observed: 0 sends, 1 place, USD 0.002120). With `max_retries: 0`, the value of every committed profile, that check does not run and the accounting is as before this change. Keep `max_retries` at 0 until the finding is repaired and reviewed.
+**F4 repaired and reviewed (decisions 1248, 1250).** The fourth review found that cancellation or deadline expiry during the final grant check left an unguarded first attempt charged with zero sends, one place and USD 0.002120. The repair keeps the owned mark releasable through this wait; its review passed on 2027-01-02 (184 lock probes: charged places equal the attempts that entered the transport). Every committed profile still sets `max_retries: 0`; a higher value is a profile choice.
 
 ## Edit planning on OpenAI and Claude (T64 slice B, decision 1214, R-261, R-267)
 

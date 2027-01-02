@@ -767,7 +767,7 @@ class GeminiVlmProvider:
             while True:
                 retrying = reservation.follows is not None
                 # Whether a marked attempt is released when it ends before the transport is entered.
-                # The first attempt of an unguarded call counts as sent from its mark on.
+                # An unguarded first attempt counts from its mark until the grant recheck, if any.
                 releasable = guarded_handoff or retrying
                 if retrying:
                     _require_same_admission(binding, receipt)
@@ -810,10 +810,10 @@ class GeminiVlmProvider:
                         )
                         config = self._config(request, prepared, remaining)
                         generate_content = client.aio.models.generate_content
-                        # The last wait before the transport: everything that may have changed since
-                        # the mark is read again here or below. Without a grant record (a ledger
-                        # that never held retries) there is no durable grant to compare.
                         if reservation.grant:
+                            # The mark is still owned and unsent during this last wait.
+                            releasable = release_mark = True
+                            settle_as = "cancelled"
                             await run_non_abandonable_thread(self._ledger.recheck, reservation)
                         if retrying:
                             _require_same_admission(binding, receipt)
