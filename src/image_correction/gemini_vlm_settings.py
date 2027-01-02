@@ -288,9 +288,16 @@ class GeminiVlmTransport(GeminiVlmModel):
     (``HTTPS_PROXY``, ``SSL_CERT_FILE``, ...); a proxy or custom CA can then see the traffic, so it
     is for a proxy the administrator trusts. False keeps the environment out and pins the certifi
     CA bundle. The Google origin pin and the redirect refusal hold either way.
+
+    ``max_retries`` is how often one call may be sent again after an explicit rate-limit reply
+    (HTTP 429); 0 sends each call once. Every attempt is reserved before the first send and weighs
+    one call in every cap. ``max_retry_after_seconds`` is the longest wait the provider may ask
+    for: longer advice ends the call instead of being cut short.
     """
 
     trust_env: StrictBool
+    max_retries: StrictInt = Field(ge=0)
+    max_retry_after_seconds: StrictFloat = Field(gt=0.0)
 
 
 class GeminiVlmWindow(GeminiVlmModel):
@@ -432,6 +439,15 @@ class GeminiVlmSettings(GeminiVlmModel):
         for stage in self.stages:
             if not fits_within(self.stage_limits[stage], self.max_calls_per_day):
                 raise ValueError("gemini_vlm stage limit cannot exceed the per-day cap")
+        # A call reserves all its attempts at once, so a cap below them would refuse every call.
+        # The day caps hold them too: the per-job cap fits inside them.
+        attempts = self.attempts_per_call
+        caps = (self.max_calls_per_job, self.window.max_window_calls, self.max_api_errors)
+        if any(not fits_within(attempts, cap) for cap in (*caps, *self.stage_limits.values())):
+            raise ValueError(
+                "gemini_vlm.transport.max_retries needs room for one call and its retries in "
+                "max_calls_per_job, window.max_window_calls, every stage limit and max_api_errors"
+            )
         if self.model not in self.usd.prices_usd_per_mtok:
             raise ValueError("gemini_vlm model has no USD price row")
         if (self.edit_planner is not None) != (GEMINI_EDIT_PLANNER_STAGE in self.stages):
@@ -442,12 +458,18 @@ class GeminiVlmSettings(GeminiVlmModel):
             # One planning call, its repair and (when listed) the verification of the same job.
             needed = 1 + self.edit_planner.repair_attempts
             needed += 1 if GEMINI_EDIT_VERIFIER_STAGE in self.stages else 0
-            if not fits_within(needed, self.max_calls_per_job):
+            if not fits_within(needed * attempts, self.max_calls_per_job):
                 raise ValueError(
                     "gemini_vlm.max_calls_per_job cannot hold the edit planning call, its repair "
                     "and the verification"
                 )
         return self
+
+    @property
+    def attempts_per_call(self) -> int:
+        """The ledger rows one call reserves: its first attempt and its possible retries."""
+
+        return 1 + self.transport.max_retries
 
     def stage_limit(self, stage: str) -> int | None:
         """The day-window limit of ``stage``; an unknown stage is refused."""

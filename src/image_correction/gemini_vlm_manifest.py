@@ -46,8 +46,8 @@ class GeminiJobManifest:
 
 
 def parse_gemini_job_manifest(data: bytes, settings: GeminiVlmSettings) -> GeminiJobManifest:
-    """Parse and bind manifest bytes to the profile's pinned digest, decision, window size and
-    call-limit table."""
+    """Parse and bind manifest bytes to the profile's pinned digest, decision, window size (every
+    job needs room for one call with its retries) and call-limit table."""
 
     window = settings.window
     limits = settings.arm_limits()
@@ -61,6 +61,15 @@ def parse_gemini_job_manifest(data: bytes, settings: GeminiVlmSettings) -> Gemin
         expected_limits=limits,
         fail=GeminiVlmError,
     )
+    ceiling = window.max_window_calls
+    needed = len(parsed.jobs) * settings.attempts_per_call
+    if ceiling is not None and needed > ceiling:
+        # The shared rule counts one call per job. A call here reserves all its attempts at once,
+        # so a job without room for them could never send even its first one.
+        raise GeminiVlmError(
+            f"the Gemini job manifest needs {needed} calls for one call of each job with "
+            f"transport.max_retries, window allows {ceiling}"
+        )
     assert parsed.limits is not None  # the current schema always carries its table
     return GeminiJobManifest(window.authorizing_decision, parsed.sha256, parsed.jobs, parsed.limits)
 

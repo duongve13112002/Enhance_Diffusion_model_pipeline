@@ -49,6 +49,10 @@ gemini_vlm:
     # false: HTTPS_PROXY, SSL_CERT_FILE and similar are ignored and the certifi CA bundle is used.
     # true: they apply (a proxy or custom CA can see the traffic; use only one you trust).
     trust_env: false
+    # How often one call is sent again after an HTTP 429 (rate limit); nothing else is re-sent. 0 sends
+    # once. Each retry is reserved before the first send and weighs one call in every cap.
+    max_retries: 0
+    max_retry_after_seconds: 20.0  # the longest wait the provider may ask for; longer ends the call
   window:
     authorizing_decision: "475"  # the user decision that granted the calls (the window key)
     arm_id: gemini-vlm-475

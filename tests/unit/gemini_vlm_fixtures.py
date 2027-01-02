@@ -71,7 +71,7 @@ def raw_settings() -> dict[str, Any]:
         # Calls still in flight count toward this stop, so the default leaves room for many.
         "max_api_errors": 100,
         "day_window_seconds": 86_400,
-        "transport": {"trust_env": False},
+        "transport": {"trust_env": False, "max_retries": 0, "max_retry_after_seconds": 20.0},
         "window": {
             "authorizing_decision": DECISION,
             "arm_id": "gemini-vlm-475",
@@ -130,10 +130,11 @@ def bound(raw: dict[str, Any], jobs: list[tuple[str, str]]) -> tuple[GeminiVlmSe
 
 def job_count(changes: dict[str, Any], wanted: int) -> int:
     """``wanted`` registered jobs, or as many as the profile's window can hold (a manifest may not
-    list more jobs than the window has calls)."""
+    list more jobs than the window has room for, each with one call and its retries)."""
 
-    window = with_changes(changes)["window"]["max_window_calls"]
-    return wanted if window is None else min(wanted, window)
+    raw = with_changes(changes)
+    window, per_call = raw["window"]["max_window_calls"], 1 + raw["transport"]["max_retries"]
+    return wanted if window is None else min(wanted, window // per_call)
 
 
 def build(
@@ -152,8 +153,10 @@ def build(
     return GeminiVlmCallLedger(ProjectPaths(root), settings, manifest, clock=clock or Clock())
 
 
-def manifest_for(raw: dict[str, Any], jobs: int = 8) -> tuple[GeminiVlmSettings, GeminiJobManifest]:
-    settings, data = bound(raw, registered_jobs(jobs))
+def manifest_for(
+    raw: dict[str, Any], jobs: int = 8, mode: str = MODE
+) -> tuple[GeminiVlmSettings, GeminiJobManifest]:
+    settings, data = bound(raw, [(mode, digest) for _, digest in registered_jobs(jobs)])
     return settings, parse_gemini_job_manifest(data, settings)
 
 

@@ -72,6 +72,8 @@ gemini_vlm:
   day_window_seconds: 86400
   transport:
     trust_env: false  # true: HTTPS_PROXY, SSL_CERT_FILE and similar apply
+    max_retries: 0  # sends again after an HTTP 429 only; each retry weighs one call in every cap
+    max_retry_after_seconds: 20.0  # the longest wait the provider may ask for; longer ends the call
   window:
     authorizing_decision: "1214"  # the user decision that granted the calls (the window key)
     arm_id: gemini-generation-verifier-1214

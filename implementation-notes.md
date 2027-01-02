@@ -22,6 +22,32 @@ Accepted residuals:
 3. After a failure, a sibling that waits for its retry time is refused only when that wait ends, at most `max_retry_after_seconds` later.
 4. Live profiles need the new key and a manifest that approves the new profile digest.
 
+## Bounded rate-limit retry on the Gemini VLM lane (T64 slice F, decisions 1210, 1214, R-261, R-267)
+
+`gemini_vlm.transport.max_retries` sends a call again after an explicit HTTP 429 only, inside the one job deadline. Every example overlay states 0, which keeps the former behaviour. Offline evidence only, 0 live calls. [Rules](docs/note/R3-gemini-vlm-provider.md#retry-of-a-rate-limit-reply-t64-slice-f-decisions-1210-1214), [settings](configs/README.md#gemini-vlm-provider-keys-r3-vlmn-r3)
+
+- All attempts are reserved before the first send. Rejected: reserving each retry when it is due (the OpenAI way), because another job could take the room in between.
+- With retries on, a rejected attempt stays charged at its worst case, because no provider document on record states that a 429 is free.
+- A retry proves its admission again at its own send: spend period, job grant, job list and limit table. Rejected: moving a hold into a new month that has credit, because it was never weighed against that credit.
+- The mark and the send are not one moment, so the grant and the pinned job list are read again under the ledger lock as the last step before the transport, also for a first attempt when the ledger holds retries (decision 1245). Rejected: holding the lock during the send, because one network call would block every other job.
+- A row belongs to the caller that created it. A replayed call id no longer returns the row's token, with or without retries, so a crashed call stays charged and cannot be resumed.
+- A scheduled stage and a role's cap are both counted in attempts in the forecast and in the manifest rule.
+- A clock behind the latest date in the ledger refuses the reservation or the mark. Rejected: dating the row with the latest known date, because it hides a broken clock.
+
+Residuals:
+
+- At two of three window places a call that needs two stays blocked until the window grows. Holds are never split.
+- Two live profiles with different job lists on one window stop each other's waiting retries, and a first attempt that is between its reservation and its send.
+- A grant replaced after the handoff check does not recall the send: it leaves and stays charged.
+- A clock that once ran ahead blocks the ledger until real time passes the latest date in it.
+- The first attempt of an unguarded call that ends between its mark and the send stays charged although nothing was sent, unless the handoff check refused it.
+- Unverified live: whether Google sends `Retry-After` or `RetryInfo` on this API. Without either one no retry happens.
+- A running call holds all its attempts, so with retries on fewer calls run at once under a tight window or `max_api_errors`.
+- The preview of `sam_concept` compares calls with a limit that counts attempts, so it can promise one call too many; the reservation still refuses it before a send.
+- Evidence bound to hash scopes that contain the provider, ledger, settings or `config.py` is stale.
+
+**Merged with retries off, one open finding (decision 1248).** The fourth review failed on one P2 and passed every other point: in a ledger that holds retries, an unguarded first attempt that is cancelled or runs out of time during the last grant check stays charged although nothing was sent (observed: 0 sends, 1 place, USD 0.002120). With `max_retries: 0`, the value of every committed profile, that check does not run and the accounting is as before this change. Keep `max_retries` at 0 until the finding is repaired and reviewed.
+
 ## Edit planning on OpenAI and Claude (T64 slice B, decision 1214, R-261, R-267)
 
 The edit catalogue and reference judgement roles use explicit edit grants. The

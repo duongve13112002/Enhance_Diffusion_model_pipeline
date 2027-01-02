@@ -582,7 +582,7 @@ def test_a_call_for_another_model_than_the_profiles_is_refused(project_tmp: Path
 # ----------------------------------------------------------------------------- resume and crash
 
 
-def test_a_resumed_call_id_returns_the_stored_row_and_is_never_counted_twice(
+def test_a_resumed_call_id_names_the_stored_row_grants_nothing_and_is_never_counted_twice(
     project_tmp: Path,
 ) -> None:
     ledger = build(project_tmp, **{"max_calls_per_job": 1, "window.max_window_calls": 1})
@@ -591,7 +591,7 @@ def test_a_resumed_call_id_returns_the_stored_row_and_is_never_counted_twice(
     again = reserve(ledger, 0, job=0)
 
     assert first.created and not again.created
-    assert again.commit_token == first.commit_token
+    assert again.call_id == first.call_id and again.commit_token == ""
     assert ledger.counts() == {"reserved": 1}
     status = ledger.window_status()
     assert status is not None and status.used == 1
@@ -685,11 +685,16 @@ def test_every_crash_point_leaves_a_counted_row_that_a_new_process_still_charges
     else:
         with pytest.raises(GeminiVlmBudgetExhaustedError):
             reserve(reopened, 1, job=0)
-    # The crashed in-flight call is resumable by its own id with its own token.
+    # A new process can name the crashed call but not take it over: what it sent is unknown here.
     if crash_after in {"reserve", "dispatch"}:
         resumed = reserve(reopened, 0, job=0)
-        assert not resumed.created and resumed.commit_token == slot.commit_token
-        reopened.settle(resumed, "ambiguous" if crash_after == "dispatch" else "cancelled")
+        assert not resumed.created
+        with pytest.raises(GeminiVlmLedgerError):
+            reopened.dispatch(resumed)
+        for state in ("ambiguous", "cancelled"):
+            with pytest.raises(GeminiVlmLedgerError):
+                reopened.settle(resumed, state, unsent_after_mark=True)
+        assert reopened.counts() == expected
 
 
 def test_an_ambiguous_call_stays_charged_at_its_worst_case_and_counted(project_tmp: Path) -> None:

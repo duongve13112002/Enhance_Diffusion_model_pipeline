@@ -234,12 +234,13 @@ def make_rig(
     key: str | None = DUMMY_KEY,
     jobs: int = 8,
     stage: str = "concept_select",
+    job_mode: str = fx.MODE,
     build_error: Exception | None = None,
     overrides: dict[str, Any] | None = None,
     **changes: Any,
 ) -> Rig:
     raw = with_changes({**(overrides or {}), **changes})
-    settings, manifest = manifest_for(raw, jobs)
+    settings, manifest = manifest_for(raw, jobs, job_mode)
     root.mkdir(parents=True, exist_ok=True)
     paths = ProjectPaths(root)
     if key is not None:
@@ -1021,7 +1022,7 @@ def test_the_profile_trust_env_reaches_the_client_factory(
     """Decision 479 override test: the profile value, not a source constant, is what the factory
     receives on every call."""
 
-    rig = make_rig(project_tmp, transport={"trust_env": trust_env})
+    rig = make_rig(project_tmp, **{"transport.trust_env": trust_env})
 
     call(rig)
 

@@ -10,9 +10,10 @@ locked or unreadable ledger refuses, it never admits.
 Every cap is the profile's value (decisions 315, 457): an integer or an explicit ``null``. A call
 is counted whatever the limit, and the limits in force are stored with it. An in-flight or
 ambiguous row counts toward the call caps and is priced at its worst case; only a settled call
-with consistent usage is charged what the usage costs. Re-reserving a ``call_id`` returns the
-stored row (``created`` false) and counts nothing twice. The ledger holds no prompt, image,
-answer or credential: only identifiers, digests, token counts and states.
+with consistent usage is charged what the usage costs. Re-reserving a ``call_id`` names the
+stored row (``created`` false), counts nothing twice and grants nothing: only the caller that
+created a row can send, settle or release it. The ledger holds no prompt, image, answer or
+credential: only identifiers, digests, token counts and states.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import tzinfo
+from datetime import datetime, tzinfo
 from fractions import Fraction
 from pathlib import Path
 from typing import Final, Literal
@@ -104,6 +105,8 @@ _RECEIPT_KEYS: Final = frozenset(
         "total_tokens",
         "finish_reason",
         "failure_code",
+        # Why a rate-limited call was not sent again (a closed reason of the provider).
+        "retry_stop",
     }
 )
 _USAGE_FIELDS: Final = (
@@ -116,6 +119,37 @@ _USAGE_FIELDS: Final = (
 )
 
 
+def _holds_retries(connection: SqliteConnection) -> bool:
+    """Whether a call ever reserved retries in this ledger (the first one creates the table)."""
+
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gemini_vlm_attempts'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _attempt_rows(connection: SqliteConnection, *, retries_only: bool = False) -> str:
+    """The subquery of the rows whose call reserved retries; ``retries_only`` keeps the rows that
+    are a retry of another row, not a call of their own. A ledger without retries has none."""
+
+    if not _holds_retries(connection):
+        return "SELECT NULL WHERE 0"
+    return "SELECT call_id FROM gemini_vlm_attempts" + (" WHERE ordinal > 0" * retries_only)
+
+
+def _charged_rows(connection: SqliteConnection) -> str:
+    """The SQL condition of a row that holds a place in the job, role, day and stage caps (its
+    parameters are ``_SPEND_STATES``). A rejected attempt holds one only when its call reserved
+    retries, as ``_usd_spends`` charges it."""
+
+    spend = ",".join("?" for _ in _SPEND_STATES)
+    return (
+        f"(state IN ({spend}) OR (state='api_error' AND call_id IN ({_attempt_rows(connection)})))"
+    )
+
+
 class GeminiVlmLedgerError(RuntimeError):
     def __init__(self) -> None:
         super().__init__("Gemini VLM call ledger refused the operation")
@@ -123,6 +157,12 @@ class GeminiVlmLedgerError(RuntimeError):
 
 class GeminiVlmDispatchExpiredError(GeminiVlmLedgerError):
     """The caller's deadline passed before the dispatch mark; the row is still only reserved."""
+
+
+class GeminiVlmPeriodEndedError(GeminiVlmLedgerError):
+    """No spend period can be proven for the call: its hold belongs to one that is over (the rolling
+    day; for a retry also the month or a paced day), the current one has no credit for it, or the
+    clock is behind a date the ledger already holds. Nothing was reserved or marked."""
 
 
 class GeminiVlmBudgetExhaustedError(GeminiVlmLedgerError):
@@ -164,9 +204,18 @@ class GeminiVlmReservation:
     call_id: str
     request_sha256: str
     stage: str
+    # The key that marks, settles and releases the row: handed to its creator only, once.
     commit_token: str
-    # False when the call id was already reserved: the stored row, nothing counted again.
+    # False when the call id was already reserved: the stored row, nothing counted again. It
+    # carries no token, because the row belongs to the caller that created it.
     created: bool = True
+    # The call id of the attempt this row may retry (``None``: the first attempt of the call).
+    follows: str | None = None
+    # The number of the grant record the row was reserved under (``_record_grant``); 0 in a ledger
+    # that never held retries, which records none.
+    grant: int = 0
+    # The rows reserved with this one for a possible retry, in order (on a first attempt only).
+    retries: tuple[GeminiVlmReservation, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,9 +281,16 @@ class GeminiVlmCallLedger:
         manifest: GeminiJobManifest,
         *,
         clock: Callable[[], float] = time.time,
+        reload_manifest: Callable[[], GeminiJobManifest] | None = None,
     ) -> None:
+        """``reload_manifest`` reads the pinned job list again before a send (``_require_grant``;
+        ``None``: the given ``manifest`` has no file)."""
+
         self._paths = paths
         self._clock = clock
+        self._reload_manifest = reload_manifest
+        # The tokens this object marked as sent: the proof a release after the mark needs.
+        self._marks: set[str] = set()
         self._settings = GeminiVlmSettings.model_validate(settings.model_dump())
         self._admission = _admission(self._settings, manifest)
         self._manifest = manifest
@@ -302,6 +358,9 @@ class GeminiVlmCallLedger:
                 day_limit TEXT NOT NULL, key_day_limit TEXT NOT NULL, stage_limit TEXT NOT NULL,
                 role_limit TEXT NOT NULL, usd_credit TEXT NOT NULL, limits_sha256 TEXT NOT NULL,
                 manifest_sha256 TEXT NOT NULL)""")
+            if _holds_retries(connection):
+                # A call may be waiting for its retry under the grant this one replaces.
+                self._record_grant(connection, self._now())
         try:
             self._file_identity = sqlite_ledger_file_identity(self._path)
         except OSError:
@@ -335,6 +394,22 @@ class GeminiVlmCallLedger:
         if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
             raise GeminiVlmLedgerError()
         return float(now)
+
+    def _spend_time(self, connection: SqliteConnection) -> float:
+        """The time a reservation or a mark is dated with, read under the lock the caller holds.
+
+        A clock behind a date the ledger holds is refused. Dates therefore never decrease from one
+        transaction to the next, and with ``_require_open_period`` no rolling window ever holds
+        more charged sends than its cap, whatever the clock does.
+        """
+
+        now = self._now()
+        latest = connection.execute(
+            "SELECT MAX(reserved_at) FROM gemini_vlm_reservations"
+        ).fetchone()[0]
+        if latest is not None and now < latest:
+            raise GeminiVlmPeriodEndedError()
+        return now
 
     @contextmanager
     def _transaction(self) -> Iterator[SqliteConnection]:
@@ -415,10 +490,12 @@ class GeminiVlmCallLedger:
     ) -> GeminiVlmReservation:
         """Reserve one call against the registered list, the window, every cap and the USD guard.
 
-        Every check and the insert run in one transaction. The call weighs its admitted attempts
-        (1 + transport retries, decision 321(2)) in every call cap. ``role_cap`` is the calling
-        stage's own limit on one job's calls (an integer, ``0`` refusing every call, or ``None``
-        for no limit); it is stored with the call like the profile's limits.
+        The call gets one row per attempt the profile allows (``transport.max_retries``): every
+        check and every insert run in one transaction, each row against the rows before it, so
+        either the whole worst case fits or nothing is reserved. Each row weighs its own
+        ``usd_call.attempts`` (decision 321(2)) in every call cap. ``role_cap`` is the calling
+        stage's own limit on one job's attempts (an integer, ``0`` refusing every call, or
+        ``None`` for no limit); it is stored with the row like the profile's limits.
         """
 
         if (
@@ -439,21 +516,22 @@ class GeminiVlmCallLedger:
             raise GeminiVlmLedgerError()
         if not self._manifest.admits(mode=job_mode, original_sha256=original_sha256):
             raise GeminiVlmUnregisteredJobError()
-        settings = self._settings
-        now = self._now()
-        since = now - settings.day_window_seconds
-        stage_limit = settings.stage_limit(stage)
+        attempts = self._settings.attempts_per_call
+        attempt_ids = (call_id, *(f"{call_id}:retry-{n}" for n in range(1, attempts)))
+        if not _IDENTIFIER.fullmatch(attempt_ids[-1]):
+            raise GeminiVlmLedgerError()
         try:
-            zone = resolve_time_zone(settings.usd.time_zone)
-            worst_case = worst_case_cost(price_for(settings.usd, usd_call.model_id), usd_call)
+            zone = resolve_time_zone(self._settings.usd.time_zone)
+            price = price_for(self._settings.usd, usd_call.model_id)
+            worst_case = worst_case_cost(price, usd_call)
         except GeminiVlmError:
             raise GeminiVlmLedgerError() from None
         with self._transaction() as connection:
             self._check_rows(connection)
             existing = connection.execute(
-                "SELECT request_sha256, stage, job_id, job_mode, original_sha256, commit_token, "
-                "model_id, input_tokens_upper, max_output_tokens, thinking_tokens_upper, "
-                "attempts FROM gemini_vlm_reservations WHERE call_id=?",
+                "SELECT request_sha256, stage, job_id, job_mode, original_sha256, model_id, "
+                "input_tokens_upper, max_output_tokens, thinking_tokens_upper, attempts "
+                "FROM gemini_vlm_reservations WHERE call_id=?",
                 (call_id,),
             ).fetchone()
             if existing is not None:
@@ -462,7 +540,13 @@ class GeminiVlmCallLedger:
                 same_request = (request_sha256, stage, job_id, job_mode, original_sha256)
                 if tuple(existing[:5]) != same_request:
                     raise GeminiVlmLedgerError()
-                if tuple(existing[6:]) != (
+                # A retry row belongs to its call: only that call's own run may send it.
+                if connection.execute(
+                    f"SELECT 1 WHERE ? IN ({_attempt_rows(connection, retries_only=True)})",
+                    (call_id,),
+                ).fetchone():
+                    raise GeminiVlmLedgerError()
+                if tuple(existing[5:]) != (
                     usd_call.model_id,
                     usd_call.input_tokens_upper,
                     usd_call.max_output_tokens,
@@ -470,9 +554,7 @@ class GeminiVlmCallLedger:
                     usd_call.attempts,
                 ):
                     raise GeminiVlmLedgerError()
-                return GeminiVlmReservation(
-                    call_id, request_sha256, stage, str(existing[5]), created=False
-                )
+                return GeminiVlmReservation(call_id, request_sha256, stage, "", created=False)
             # A job id names one registered job, so it cannot be reused to dodge its per-job cap.
             clash = connection.execute(
                 "SELECT 1 FROM gemini_vlm_reservations WHERE job_id=? "
@@ -482,111 +564,164 @@ class GeminiVlmCallLedger:
             if clash is not None:
                 # The id belongs to another registered job: this job is not admitted under it.
                 raise GeminiVlmUnregisteredJobError()
-            window_limit = self._windows.admit(connection, self._admission, now, self._instance_id)
-            spend = ",".join("?" for _ in _SPEND_STATES)
-            held = ",".join("?" for _ in _ERROR_HELD_STATES)
-            job_spent = int(
-                connection.execute(
-                    "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
-                    "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) "
-                    f"AND state IN ({spend})",
-                    (job_id, job_mode, original_sha256, *_SPEND_STATES),
-                ).fetchone()[0]
-            )
-            role_spent = int(
-                connection.execute(
-                    "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
-                    "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) AND stage=? "
-                    f"AND state IN ({spend})",
-                    (job_id, job_mode, original_sha256, stage, *_SPEND_STATES),
-                ).fetchone()[0]
-            )
-            day_spent = int(
-                connection.execute(
-                    "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
-                    f"WHERE reserved_at > ? AND state IN ({spend})",
-                    (since, *_SPEND_STATES),
-                ).fetchone()[0]
-            )
-            stage_spent = int(
-                connection.execute(
-                    "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
-                    f"WHERE reserved_at > ? AND stage=? AND state IN ({spend})",
-                    (since, stage, *_SPEND_STATES),
-                ).fetchone()[0]
-            )
-            errors_held = int(
-                connection.execute(
-                    "SELECT COUNT(*) FROM gemini_vlm_reservations "
-                    f"WHERE reserved_at > ? AND state IN ({held})",
-                    (since, *_ERROR_HELD_STATES),
-                ).fetchone()[0]
-            )
-            weight = usd_call.attempts
-            if (
-                not admits(job_spent + weight, settings.max_calls_per_job)
-                or not admits(role_spent + weight, role_cap)
-                or not admits(day_spent + weight, settings.max_calls_per_day)
-                # This host's own rolling-day rows can never exceed the key's cap; other hosts'
-                # shares of the key are the profiles' planning (decision 296a), not the ledger's.
-                or not admits(day_spent + weight, settings.max_calls_per_key_per_day)
-                or not admits(stage_spent + weight, stage_limit)
-                or errors_held >= settings.max_api_errors
-            ):
-                raise GeminiVlmBudgetExhaustedError()
-            status = self._admit_usd(connection, zone, now, worst_case)
-            reservation = GeminiVlmReservation(call_id, request_sha256, stage, uuid4().hex)
-            connection.execute(
-                "INSERT INTO gemini_vlm_reservations (call_id, request_sha256, stage, job_id, "
-                "job_mode, original_sha256, commit_token, state, reserved_at, model_id, "
-                "input_tokens_upper, max_output_tokens, thinking_tokens_upper, attempts) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?)",
-                (
-                    call_id,
-                    request_sha256,
-                    stage,
-                    job_id,
-                    job_mode,
-                    original_sha256,
-                    reservation.commit_token,
+            now = self._spend_time(connection)
+            tokens = [
+                self._admit_attempt(
+                    connection,
+                    attempt_id,
+                    (request_sha256, stage, job_id, job_mode, original_sha256),
+                    usd_call,
+                    role_cap,
+                    zone,
                     now,
-                    usd_call.model_id,
-                    usd_call.input_tokens_upper,
-                    usd_call.max_output_tokens,
-                    usd_call.thinking_tokens_upper,
-                    usd_call.attempts,
-                ),
-            )
-            connection.execute(
-                "INSERT INTO gemini_vlm_call_limits (call_id, window_limit, job_limit, "
-                "day_limit, key_day_limit, stage_limit, role_limit, usd_credit, limits_sha256, "
-                "manifest_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    call_id,
-                    limit_label(window_limit),
-                    limit_label(settings.max_calls_per_job),
-                    limit_label(settings.max_calls_per_day),
-                    limit_label(settings.max_calls_per_key_per_day),
-                    limit_label(stage_limit),
-                    limit_label(role_cap),
-                    status.credit_label,
-                    self._admission.limits_sha256,
-                    self._admission.manifest_sha256,
-                ),
-            )
-            connection.execute(
-                "INSERT INTO gemini_vlm_window_calls (call_id, authorizing_decision) VALUES (?, ?)",
-                (call_id, self._admission.authorizing_decision),
-            )
+                    worst_case,
+                )
+                for attempt_id in attempt_ids
+            ]
+            grant = 0
+            if len(attempt_ids) > 1:
+                # Every row of a call that reserved retries, with the call it belongs to. Created
+                # by the first such call, so a ledger without retries keeps its schema.
+                connection.execute("""CREATE TABLE IF NOT EXISTS gemini_vlm_attempts (
+                    call_id TEXT PRIMARY KEY, logical_call_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL)""")
+                connection.executemany(
+                    "INSERT INTO gemini_vlm_attempts VALUES (?, ?, ?)",
+                    [(name, call_id, ordinal) for ordinal, name in enumerate(attempt_ids)],
+                )
+            if _holds_retries(connection):
+                grant = self._record_grant(connection, now)
             # Inside the transaction, so the witness is serialized by the same lock. A write that
-            # fails rolls the reservation back; a commit that fails after it leaves the witness one
-            # admission ahead, which refuses the next call (fail closed).
+            # fails rolls the reservation back; a commit that fails after it leaves the witness
+            # ahead, which refuses the next call (fail closed). It is written once, after the last
+            # attempt was admitted: a refused attempt rolls back rows the witness never saw.
             self._windows.write_witness(
                 self._admission,
                 self._windows.admitted(connection, self._admission.authorizing_decision),
                 self._instance_id,
             )
-            return reservation
+            retries = tuple(
+                GeminiVlmReservation(
+                    name, request_sha256, stage, token, follows=before, grant=grant
+                )
+                for before, name, token in zip(
+                    attempt_ids, attempt_ids[1:], tokens[1:], strict=False
+                )
+            )
+            return GeminiVlmReservation(
+                call_id, request_sha256, stage, tokens[0], grant=grant, retries=retries
+            )
+
+    def _admit_attempt(
+        self,
+        connection: SqliteConnection,
+        call_id: str,
+        request: tuple[str, str, str, str, str],
+        usd_call: GeminiUsdCall,
+        role_cap: int | None,
+        zone: tzinfo,
+        now: float,
+        worst_case: Fraction,
+    ) -> str:
+        """Admit and insert one attempt row against every cap; returns its commit token."""
+
+        settings = self._settings
+        _, stage, job_id, job_mode, original_sha256 = request
+        since = now - settings.day_window_seconds
+        stage_limit = settings.stage_limit(stage)
+        window_limit = self._windows.admit(connection, self._admission, now, self._instance_id)
+        charged = _charged_rows(connection)
+        held = ",".join("?" for _ in _ERROR_HELD_STATES)
+        job_spent = int(
+            connection.execute(
+                "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) "
+                f"AND {charged}",
+                (job_id, job_mode, original_sha256, *_SPEND_STATES),
+            ).fetchone()[0]
+        )
+        role_spent = int(
+            connection.execute(
+                "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) AND stage=? "
+                f"AND {charged}",
+                (job_id, job_mode, original_sha256, stage, *_SPEND_STATES),
+            ).fetchone()[0]
+        )
+        day_spent = int(
+            connection.execute(
+                "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                f"WHERE reserved_at > ? AND {charged}",
+                (since, *_SPEND_STATES),
+            ).fetchone()[0]
+        )
+        stage_spent = int(
+            connection.execute(
+                "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                f"WHERE reserved_at > ? AND stage=? AND {charged}",
+                (since, stage, *_SPEND_STATES),
+            ).fetchone()[0]
+        )
+        errors_held = int(
+            connection.execute(
+                "SELECT COUNT(*) FROM gemini_vlm_reservations "
+                f"WHERE reserved_at > ? AND state IN ({held})",
+                (since, *_ERROR_HELD_STATES),
+            ).fetchone()[0]
+        )
+        weight = usd_call.attempts
+        if (
+            not admits(job_spent + weight, settings.max_calls_per_job)
+            or not admits(role_spent + weight, role_cap)
+            or not admits(day_spent + weight, settings.max_calls_per_day)
+            # This host's own rolling-day rows can never exceed the key's cap; other hosts'
+            # shares of the key are the profiles' planning (decision 296a), not the ledger's.
+            or not admits(day_spent + weight, settings.max_calls_per_key_per_day)
+            or not admits(stage_spent + weight, stage_limit)
+            or errors_held >= settings.max_api_errors
+        ):
+            raise GeminiVlmBudgetExhaustedError()
+        status = self._admit_usd(connection, zone, now, worst_case)
+        commit_token = uuid4().hex
+        connection.execute(
+            "INSERT INTO gemini_vlm_reservations (call_id, request_sha256, stage, job_id, "
+            "job_mode, original_sha256, commit_token, state, reserved_at, model_id, "
+            "input_tokens_upper, max_output_tokens, thinking_tokens_upper, attempts) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?, ?, ?, ?, ?)",
+            (
+                call_id,
+                *request,
+                commit_token,
+                now,
+                usd_call.model_id,
+                usd_call.input_tokens_upper,
+                usd_call.max_output_tokens,
+                usd_call.thinking_tokens_upper,
+                usd_call.attempts,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO gemini_vlm_call_limits (call_id, window_limit, job_limit, "
+            "day_limit, key_day_limit, stage_limit, role_limit, usd_credit, limits_sha256, "
+            "manifest_sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                call_id,
+                limit_label(window_limit),
+                limit_label(settings.max_calls_per_job),
+                limit_label(settings.max_calls_per_day),
+                limit_label(settings.max_calls_per_key_per_day),
+                limit_label(stage_limit),
+                limit_label(role_cap),
+                status.credit_label,
+                self._admission.limits_sha256,
+                self._admission.manifest_sha256,
+            ),
+        )
+        connection.execute(
+            "INSERT INTO gemini_vlm_window_calls (call_id, authorizing_decision) VALUES (?, ?)",
+            (call_id, self._admission.authorizing_decision),
+        )
+        return commit_token
 
     def _admit_usd(
         self, connection: SqliteConnection, zone: tzinfo, now: float, worst_case: Fraction
@@ -603,18 +738,22 @@ class GeminiVlmCallLedger:
     def _usd_spends(self, connection: SqliteConnection) -> list[UsdSpend]:
         """Price every row from the ledger alone.
 
-        ``api_error`` (not billed) and ``cancelled`` (never sent) cost nothing. A succeeded call
-        with consistent usage costs its usage; every other admitted row (in flight, ambiguous, no
-        response, success without usable usage) costs the worst case it was admitted under.
+        ``cancelled`` (never sent) costs nothing, and neither does ``api_error`` of a call of one
+        attempt. A rejected attempt of a call with retries keeps its worst case: no provider
+        document on record says that a 429 is free, and a retry multiplies what an error costs. A
+        succeeded call with consistent usage costs its usage; every other admitted row (in flight,
+        ambiguous, no response, success without usable usage) costs the worst case it was
+        admitted under.
         """
 
         rows = connection.execute(
             "SELECT state, receipt_json, reserved_at, model_id, input_tokens_upper, "
-            "max_output_tokens, thinking_tokens_upper, attempts FROM gemini_vlm_reservations"
+            "max_output_tokens, thinking_tokens_upper, attempts, "
+            f"call_id IN ({_attempt_rows(connection)}) FROM gemini_vlm_reservations"
         ).fetchall()
         spends: list[UsdSpend] = []
-        for state, receipt_json, reserved_at, model_id, upper, max_out, thinking, n in rows:
-            if state in {"api_error", "cancelled"}:
+        for state, receipt_json, reserved_at, model_id, upper, max_out, thinking, n, tried in rows:
+            if state == "cancelled" or (state == "api_error" and not tried):
                 continue
             try:
                 price = price_for(self._settings.usd, str(model_id))
@@ -665,7 +804,10 @@ class GeminiVlmCallLedger:
         Nothing is reserved or written. The reservation of each call stays authoritative (it checks
         again inside its own transaction, and another runner can take the room in between), so a
         batch that fits here can still be refused later and a refusal here is never a pass.
-        A job-bound preview also covers the job cap and its remaining follow-up stages.
+        Every planned call weighs all its attempts, as its reservation will.
+        A job-bound preview also covers the job cap and its remaining follow-up stages: each maps
+        to one request and the ATTEMPTS the stage may hold in the job, the unit of a role's cap (a
+        stage that makes ``n`` calls states ``n`` times ``attempts_per_call``).
         """
 
         if (
@@ -686,26 +828,37 @@ class GeminiVlmCallLedger:
             price = price_for(settings.usd, settings.model)
         except GeminiVlmError:
             raise GeminiVlmLedgerError() from None
-        spend = ",".join("?" for _ in _SPEND_STATES)
         held = ",".join("?" for _ in _ERROR_HELD_STATES)
+        per_call = settings.attempts_per_call
         with self._transaction() as connection:
             self._check_rows(connection)
+            charged = _charged_rows(connection)
             pending_calls = len(calls)
-            required_weights: dict[str, int] = {stage: sum(item.attempts for item in calls)}
-            worst_case = sum((worst_case_cost(price, item) for item in calls), Fraction(0))
+            pending_rows = per_call * len(calls)
+            required_weights: dict[str, int] = {
+                stage: per_call * sum(item.attempts for item in calls)
+            }
+            worst_case = per_call * sum(
+                (worst_case_cost(price, item) for item in calls), Fraction(0)
+            )
             job_spent = 0
             if job is not None:
                 job_stages = connection.execute(
                     "SELECT stage, COUNT(*), SUM(attempts) FROM gemini_vlm_reservations "
                     "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) "
-                    f"AND state IN ({spend}) GROUP BY stage",
+                    f"AND {charged} GROUP BY stage",
                     (*job, *_SPEND_STATES),
                 ).fetchall()
+                # One row is one attempt of a call.
                 job_calls = {name: count for name, count, _ in job_stages}
                 job_spent = sum(attempts for _, _, attempts in job_stages)
                 for followup, (request, count) in (followups or {}).items():
                     outstanding = max(0, count - job_calls.get(followup, 0))
-                    pending_calls += outstanding
+                    if outstanding < per_call:
+                        # A call reserves all its attempts at once: this rest admits no other call.
+                        continue
+                    pending_calls += outstanding // per_call
+                    pending_rows += outstanding
                     required_weights[followup] = (
                         required_weights.get(followup, 0) + outstanding * request.attempts
                     )
@@ -714,14 +867,14 @@ class GeminiVlmCallLedger:
             day_spent = int(
                 connection.execute(
                     "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
-                    f"WHERE reserved_at > ? AND state IN ({spend})",
+                    f"WHERE reserved_at > ? AND {charged}",
                     (since, *_SPEND_STATES),
                 ).fetchone()[0]
             )
             stage_spends = dict(
                 connection.execute(
                     "SELECT stage, COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
-                    f"WHERE reserved_at > ? AND state IN ({spend}) GROUP BY stage",
+                    f"WHERE reserved_at > ? AND {charged} GROUP BY stage",
                     (since, *_SPEND_STATES),
                 ).fetchall()
             )
@@ -739,7 +892,7 @@ class GeminiVlmCallLedger:
         ceiling = self._admission.ceiling if window is None else window[1]
         window_used = 0 if window is None else window[2]
         refusal: str | None = None
-        if not admits(window_used + pending_calls, ceiling):
+        if not admits(window_used + pending_rows, ceiling):
             refusal = "window_short"
         elif job is not None and not admits(job_spent + weight, settings.max_calls_per_job):
             refusal = "job_calls_short"
@@ -756,7 +909,8 @@ class GeminiVlmCallLedger:
             if attempts
         ):
             refusal = "stage_calls_short"
-        elif errors_held >= settings.max_api_errors:
+        elif not admits(errors_held + per_call, settings.max_api_errors):
+            # The attempts of one call are held together when it is reserved.
             refusal = "api_error_stop"
         elif status.refusal is not None:
             refusal = str(status.refusal)
@@ -815,8 +969,8 @@ class GeminiVlmCallLedger:
         return {str(state): int(count) for state, count in rows}
 
     def job_calls(self, job_id: str, *, stage: str | None = None) -> int:
-        """Read-only: every row the job holds, whatever its state (a stage treats a job that holds
-        rows as a resumed run and never spends its calls twice).
+        """Read-only: every call the job holds, whatever its state (a stage treats a job that holds
+        calls as a resumed run and never spends them twice). The attempts of one call count once.
 
         ``stage`` restricts the count to that stage's rows: a stage's resumed-run test must not
         be moved by the rows another stage booked under the same job id."""
@@ -829,15 +983,12 @@ class GeminiVlmCallLedger:
             raise GeminiVlmLedgerError()
         with self._transaction() as connection:
             self._check_rows(connection)
-            if stage is None:
-                row = connection.execute(
-                    "SELECT COUNT(*) FROM gemini_vlm_reservations WHERE job_id=?", (job_id,)
-                ).fetchone()
-            else:
-                row = connection.execute(
-                    "SELECT COUNT(*) FROM gemini_vlm_reservations WHERE job_id=? AND stage=?",
-                    (job_id, stage),
-                ).fetchone()
+            row = connection.execute(
+                "SELECT COUNT(*) FROM gemini_vlm_reservations WHERE job_id=? "
+                "AND (? IS NULL OR stage=?) AND call_id NOT IN "
+                f"({_attempt_rows(connection, retries_only=True)})",
+                (job_id, stage, stage),
+            ).fetchone()
         return int(row[0])
 
     def stage_calls_under(self, job_prefix: str, *, stage: str) -> int:
@@ -861,7 +1012,8 @@ class GeminiVlmCallLedger:
         return int(row[0])
 
     def job_call_ids(self, job_id: str, *, stage: str) -> tuple[str, ...]:
-        """Read-only: the call id of every row ``stage`` booked under ``job_id``, in any state.
+        """Read-only: the id of every call ``stage`` booked under ``job_id``, in any state (the
+        retry rows of a call are part of it and are not listed).
 
         A receipt that names a call must name one of these rows (decision 555, 1A): a call id of
         another job, another stage or no row at all is not evidence of a ledger-counted call."""
@@ -875,7 +1027,8 @@ class GeminiVlmCallLedger:
         with self._transaction() as connection:
             self._check_rows(connection)
             rows = connection.execute(
-                "SELECT call_id FROM gemini_vlm_reservations WHERE job_id=? AND stage=?",
+                "SELECT call_id FROM gemini_vlm_reservations WHERE job_id=? AND stage=? "
+                f"AND call_id NOT IN ({_attempt_rows(connection, retries_only=True)})",
                 (job_id, stage),
             ).fetchall()
         return tuple(str(row[0]) for row in rows)
@@ -915,13 +1068,21 @@ class GeminiVlmCallLedger:
     def dispatch(
         self, reservation: GeminiVlmReservation, is_active: Callable[[], bool] | None = None
     ) -> None:
-        """Mark the call as sent. ``is_active`` is asked under the lock, after any wait for it."""
+        """Mark the attempt as sent. ``is_active`` is asked under the lock, after any wait for it.
 
+        Only the creator of the row holds its token, so only the creator can mark it. The mark dates
+        the row, so the rolling counts hold the send for a whole window after it. What the
+        reservation was admitted on is proven again here: the period of every hold
+        (``_require_open_period``) and, for a retry, its grant (``_require_grant``).
+        """
+
+        if not reservation.created:
+            raise GeminiVlmLedgerError()
         with self._transaction() as connection:
             if is_active is not None and not is_active():
                 raise GeminiVlmDispatchExpiredError()
-            updated = connection.execute(
-                "UPDATE gemini_vlm_reservations SET state='dispatch_started' WHERE call_id=? "
+            held = connection.execute(
+                "SELECT reserved_at FROM gemini_vlm_reservations WHERE call_id=? "
                 "AND request_sha256=? AND stage=? AND commit_token=? AND state='reserved'",
                 (
                     reservation.call_id,
@@ -929,11 +1090,153 @@ class GeminiVlmCallLedger:
                     reservation.stage,
                     reservation.commit_token,
                 ),
-            )
-            if updated.rowcount != 1:
+            ).fetchone()
+            if held is None:
+                # A second use of one token: neither user can prove that its request never left.
+                self._marks.discard(reservation.commit_token)
                 raise GeminiVlmLedgerError()
+            if reservation.follows is not None:
+                self._require_grant(connection, reservation)
+            now = self._spend_time(connection)
+            # A refusal below rolls this back.
+            connection.execute(
+                "UPDATE gemini_vlm_reservations SET state='dispatch_started', reserved_at=? "
+                "WHERE call_id=?",
+                (now, reservation.call_id),
+            )
+            self._require_open_period(
+                connection, float(held[0]), now, retry=reservation.follows is not None
+            )
             if is_active is not None and not is_active():
                 raise GeminiVlmDispatchExpiredError()
+            self._marks.add(reservation.commit_token)
+
+    def hand_off(self, reservation: GeminiVlmReservation) -> None:
+        """Let a marked attempt go to the transport: the caller's last ledger step before it.
+
+        The mark and the send are not one moment, so another handle may replace the grant between
+        them. A new grant takes the same write lock: it is either seen here and refuses the send, or
+        it comes after this check, when the send is final. A refusal changes nothing; the row stays
+        marked and its owner can release it (``settle`` with ``unsent_after_mark``).
+        """
+
+        with self._transaction() as connection:
+            marked = connection.execute(
+                "SELECT 1 FROM gemini_vlm_reservations WHERE call_id=? AND commit_token=? "
+                "AND state='dispatch_started'",
+                (reservation.call_id, reservation.commit_token),
+            ).fetchone()
+            if marked is None or reservation.commit_token not in self._marks:
+                raise GeminiVlmLedgerError()
+            self._require_grant(connection, reservation)
+
+    def _require_grant(
+        self, connection: SqliteConnection, reservation: GeminiVlmReservation
+    ) -> None:
+        """Refuse an attempt unless the window (id, limit, witness), the job list and the limit
+        table are the ones it was reserved under and, for a retry, the attempt before it is recorded
+        as rejected."""
+
+        used, ceiling = self._windows.preview(connection, self._admission, self._instance_id)
+        if reservation.follows is not None:
+            before = connection.execute(
+                "SELECT state FROM gemini_vlm_reservations WHERE call_id=?", (reservation.follows,)
+            ).fetchone()
+            if before is None or before[0] != "api_error":
+                raise GeminiVlmLedgerError()
+        if (
+            not admits(used, ceiling)
+            or self._regranted_since(connection, reservation.grant)
+            or not self._manifest_is_current()
+        ):
+            raise GeminiVlmLedgerError()
+
+    def _require_open_period(
+        self, connection: SqliteConnection, held_at: float, now: float, *, retry: bool
+    ) -> None:
+        """Refuse a send dated ``now`` whose hold of ``held_at`` no longer counts in its periods.
+
+        A hold older than the rolling day is in no day, stage or error count any more. A retry
+        waited, so a hold of a past month or a past paced day ends it: it was never weighed against
+        the current credit. A first attempt leaves at once; if the day changed in between, its cost
+        is weighed in the new one.
+        """
+
+        usd = self._settings.usd
+        try:
+            zone = resolve_time_zone(usd.time_zone)
+        except GeminiVlmError:
+            raise GeminiVlmLedgerError() from None
+        then, today = (datetime.fromtimestamp(at, zone).date() for at in (held_at, now))
+        new_month = (then.year, then.month) != (today.year, today.month)
+        new_paced_day = usd.pacing == "even_daily" and then != today
+        if held_at <= now - self._settings.day_window_seconds or (
+            retry and (new_month or new_paced_day)
+        ):
+            raise GeminiVlmPeriodEndedError()
+        if retry or then != today:
+            spends = self._usd_spends(connection)
+            if usd_budget.evaluate_usd(usd, zone, now, spends, Fraction(0)).refusal is not None:
+                raise GeminiVlmPeriodEndedError()
+
+    def _record_grant(self, connection: SqliteConnection, now: float) -> int:
+        """Record this ledger's job list and limit table as the grant in force; its record number.
+
+        The window store leaves a record only when the limit changes, so another job list or limit
+        table under the same limit would be invisible to a call that waits for its retry. A window
+        that is not open yet (0), or is open under another id, is left as it is.
+        """
+
+        arm = self._admission
+        decision = arm.authorizing_decision
+        latest = (
+            "SELECT seq, profile_limits_sha256, manifest_sha256 FROM gemini_vlm_window_limits "
+            "WHERE authorizing_decision=? ORDER BY seq DESC LIMIT 1"
+        )
+        window = connection.execute(
+            "SELECT arm_id, ceiling FROM gemini_vlm_windows WHERE authorizing_decision=?",
+            (decision,),
+        ).fetchone()
+        last = connection.execute(latest, (decision,)).fetchone()
+        if (
+            window is not None
+            and window[0] == arm.arm_id
+            and (last is None or tuple(last[1:]) != (arm.limits_sha256, arm.manifest_sha256))
+        ):
+            self._windows.append_limit(
+                connection,
+                arm,
+                event="granted",
+                previous=self._windows.current_limit(connection, decision, window[1]),
+                used=self._windows.used(connection, decision),
+                now=now,
+            )
+            last = connection.execute(latest, (decision,)).fetchone()
+        return 0 if last is None else int(last[0])
+
+    def _regranted_since(self, connection: SqliteConnection, record: int) -> bool:
+        """Whether another job list or limit table came into force after ``record``, even if this
+        ledger's own was recorded again since."""
+
+        arm = self._admission
+        return (
+            connection.execute(
+                "SELECT 1 FROM gemini_vlm_window_limits WHERE authorizing_decision=? AND seq > ? "
+                "AND (profile_limits_sha256 != ? OR manifest_sha256 != ?) LIMIT 1",
+                (arm.authorizing_decision, record, arm.limits_sha256, arm.manifest_sha256),
+            ).fetchone()
+            is not None
+        )
+
+    def _manifest_is_current(self) -> bool:
+        """Whether the pinned job list still reads as the one this ledger admits jobs from."""
+
+        if self._reload_manifest is None:
+            return True
+        try:
+            return self._reload_manifest() == self._manifest
+        except (ValueError, OSError):
+            return False
 
     def settle(
         self,
@@ -943,7 +1246,10 @@ class GeminiVlmCallLedger:
         *,
         unsent_after_mark: bool = False,
     ) -> None:
-        if state not in _TERMINAL_STATES:
+        """Record how the creator's attempt ended. ``cancelled`` releases a row that was never sent;
+        after the mark that takes ``unsent_after_mark`` and the mark this object made itself."""
+
+        if state not in _TERMINAL_STATES or not reservation.created:
             raise GeminiVlmLedgerError()
         record = receipt or {}
         if set(record).difference(_RECEIPT_KEYS) or any(
@@ -971,8 +1277,7 @@ class GeminiVlmCallLedger:
                 if row[0] != state or row[1] != raw:
                     raise GeminiVlmLedgerError()
                 return
-            # Only the creator owns a reservation's unsent dispatch.
-            release_mark = unsent_after_mark and reservation.created
+            release_mark = unsent_after_mark and reservation.commit_token in self._marks
             if (
                 row[0] not in {"reserved", "dispatch_started"}
                 or (row[0] == "dispatch_started" and state == "cancelled" and not release_mark)
@@ -984,6 +1289,7 @@ class GeminiVlmCallLedger:
                 "WHERE call_id=?",
                 (state, raw, now, reservation.call_id),
             )
+        self._marks.discard(reservation.commit_token)
 
 
 def _count(value: object) -> bool:
@@ -1011,6 +1317,7 @@ __all__ = [
     "GeminiVlmCallLedger",
     "GeminiVlmCallState",
     "GeminiVlmLedgerError",
+    "GeminiVlmPeriodEndedError",
     "GeminiVlmReservation",
     "GeminiVlmUnregisteredJobError",
     "GeminiVlmUsdExhaustedError",

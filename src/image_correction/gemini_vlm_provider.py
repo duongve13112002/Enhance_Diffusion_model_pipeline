@@ -18,7 +18,11 @@ Invariants (the fail-closed order of one call):
    stage, role and USD caps in one transaction), then marked dispatched, then sent;
 4. the call is settled in an owned task from the response's ``usage_metadata`` (a response without
    consistent usage stays at its worst case); a crash or a cancel after the dispatch leaves the row
-   counted at its worst case, as the Claude ledger does.
+   counted at its worst case, as the Claude ledger does;
+5. only an explicit HTTP 429 is sent again, at most ``transport.max_retries`` times: the rows of
+   all attempts are reserved together before the first send, and a retry is marked only when the
+   attempt before it is recorded as rejected, the job is still admitted, the window and its job
+   list are unchanged and the spend period it was reserved in is still open.
 
 ``identity_verified`` is true only when the response carries a ``model_version`` equal to the
 profile model byte for byte; the requested model name is never read back as proof. Route-A concept
@@ -46,13 +50,18 @@ from typing import Any, Final, Protocol, TypeVar, cast
 from google.genai import errors as genai_errors
 from google.genai import types
 from google.genai._gaos.lib import compat_errors as nextgen_errors
-from httpx import NetworkError, TimeoutException
+from httpx import NetworkError, Response, TimeoutException
 
 from image_correction.call_limits import remaining
 from image_correction.claude_escalation import escalation_call_id
 from image_correction.concept_selection_schema import CLOUD_NOT_ALLOWED, JOB_NOT_REGISTERED
 from image_correction.config import GEMINI_INLINE_REQUEST_BYTE_LIMIT
-from image_correction.gemini_client_pin import GEMINI_API_ORIGIN, pinned_gemini_client
+from image_correction.gemini_client_pin import (
+    GEMINI_API_ORIGIN,
+    gemini_retry_at,
+    pinned_gemini_client,
+    wait_for_gemini_retry,
+)
 from image_correction.gemini_flash_lite_planner import _project_provider_json_schema
 from image_correction.gemini_vlm_ledger import (
     GeminiBatchCapacity,
@@ -61,6 +70,7 @@ from image_correction.gemini_vlm_ledger import (
     GeminiVlmCallState,
     GeminiVlmDispatchExpiredError,
     GeminiVlmLedgerError,
+    GeminiVlmPeriodEndedError,
     GeminiVlmReservation,
     GeminiVlmUnregisteredJobError,
     GeminiVlmUsdExhaustedError,
@@ -163,6 +173,20 @@ FAILURE_CREDENTIAL_IN_REPLY: Final = "credential_in_reply"
 FAILURE_NOT_JSON: Final = "not_json"
 FAILURE_REPLY_INVALID: Final = "reply_invalid"
 FAILURE_LEDGER_ERROR: Final = "ledger_error"
+
+# Protocol-bound closed reasons, in the receipt of the last attempt, why a rate-limited call was
+# not sent again (recorded only when the profile allows retries).
+RETRY_STOP_SPENT: Final = "retries_spent"
+RETRY_STOP_NO_ADVICE: Final = "retry_after_missing_or_invalid"
+RETRY_STOP_TOO_LONG: Final = "retry_after_over_limit"
+RETRY_STOP_PAST_DEADLINE: Final = "retry_after_past_deadline"
+RETRY_STOP_JOB_ENDED: Final = "job_ended_before_retry"
+RETRY_STOP_NOT_AUTHORIZED: Final = "retry_no_longer_authorized"
+RETRY_STOP_PERIOD_ENDED: Final = "spend_period_ended_before_retry"
+# Protocol-bound: the error detail that carries the provider's wait, and the JSON form of a
+# ``google.protobuf.Duration`` (at most 12 digits of seconds and 9 of a fraction).
+_RETRY_INFO_TYPE: Final = "type.googleapis.com/google.rpc.RetryInfo"
+_PROTO_DURATION: Final = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,9})?s")
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,7 +310,8 @@ def gemini_http_options(timeout_seconds: float) -> types.HttpOptions:
         base_url=GEMINI_API_ORIGIN,
         timeout=max(1, int(bounded_wait(timeout_seconds) * 1000)),
         # google-genai 2.23.0: retry_args() maps attempts=1 to stop_after_attempt(1), also for
-        # retryable statuses, so a 429 or 5xx is never silently re-sent behind the ledger.
+        # retryable statuses, so a 429 or 5xx is never silently re-sent behind the ledger. The
+        # provider's own retry of a 429 sends each attempt on its own ledger row.
         retry_options=types.HttpRetryOptions(attempts=1),
         client_args={"follow_redirects": False},
         async_client_args={"follow_redirects": False},
@@ -491,12 +516,15 @@ class GeminiVlmProvider:
         return self._ledger.stage_calls_under(job_prefix, stage=self._stage)
 
     def window_remaining(self) -> int | None:
-        """Read-only: the calls the window still admits (``None``: no limit)."""
+        """Read-only: the calls the window still admits, each with all its attempts (``None``: no
+        limit)."""
 
         status = self._ledger.window_status()
         if status is None:  # before first use the window is the profile's own
-            return remaining(0, self._settings.window.max_window_calls)
-        return remaining(status.used, status.ceiling)
+            left = remaining(0, self._settings.window.max_window_calls)
+        else:
+            left = remaining(status.used, status.ceiling)
+        return None if left is None else left // self._settings.attempts_per_call
 
     def booked_call_ids(self, job_id: str) -> tuple[str, ...]:
         """The call ids this stage booked under ``job_id`` (read-only; the ledger's own rows)."""
@@ -540,6 +568,9 @@ class GeminiVlmProvider:
         followup_stages: Mapping[str, int | None],
         max_input_bytes: int,
     ) -> bool:
+        """Whether ``calls`` checks fit beside the later work of the job, now and read-only.
+        ``followup_stages`` states the attempts each later stage may hold (``None``: no limit)."""
+
         binding = _JOB_BINDING.get()
         if binding is None or None in followup_stages.values():
             return False
@@ -629,6 +660,10 @@ class GeminiVlmProvider:
 
         It is asked before the reservation, under the ledger lock at the dispatch mark (a
         cancelled row costs nothing) and before the send, so it must read no store.
+
+        An explicit rate-limit reply (HTTP 429) is sent again at most ``transport.max_retries``
+        times, each time after the wait the provider asked for, inside the one ``deadline`` and on
+        a row reserved before the first send. No other failure is ever sent again.
         """
 
         settings = self._settings
@@ -681,7 +716,11 @@ class GeminiVlmProvider:
         reservation: GeminiVlmReservation | None = None
         # None: nothing of this call is ours to settle (no row, or a row another run owns).
         settle_as: GeminiVlmCallState | None = None
-        receipt: dict[str, object] = {
+        # Rows reserved for a retry that has not started: nothing of them was ever sent.
+        unused: tuple[GeminiVlmReservation, ...] = ()
+        # Whether a marked first attempt that never reached the transport is released.
+        release_mark = guarded_handoff
+        call_receipt: dict[str, object] = {
             "provider_id": self.provider_id,
             "model_id": settings.model,
             "runtime_revision": GEMINI_VLM_RUNTIME_REVISION,
@@ -691,10 +730,12 @@ class GeminiVlmProvider:
             "input_tokens_upper_bound": prepared.usd_call.input_tokens_upper,
         }
         if prepared.images:
-            receipt["image_transfers_sha256"] = transfer_hashes_sha256(
+            call_receipt["image_transfers_sha256"] = transfer_hashes_sha256(
                 (str(item.transfer["original_sha256"]), str(item.transfer["transfer_sha256"]))
                 for item in prepared.images
             )
+        # Each attempt settles its own row with its own copy.
+        receipt = dict(call_receipt)
         reserve_task: asyncio.Task[GeminiVlmReservation] | None = None
         try:
             if is_active is not None and not is_active():
@@ -715,57 +756,119 @@ class GeminiVlmProvider:
                 )
             )
             reservation = await self._reserved(reserve_task)
-            if reservation.created:
-                settle_as = "cancelled"  # reserved, nothing sent yet
-            elif guarded_handoff:
+            if not reservation.created:
+                # Another run owns this call's row and sends it, or already did: no second call, and
+                # nothing here to settle.
                 raise PlannerProviderError(
-                    PlannerAttemptOutcome.PROVIDER_FAILURE, request_sent=False
+                    PlannerAttemptOutcome.PROVIDER_FAILURE, request_sent=not guarded_handoff
                 )
-            try:
-                await run_non_abandonable_thread(self._ledger.dispatch, reservation, is_active)
-            except GeminiVlmDispatchExpiredError:
-                raise PlannerProviderError(
-                    PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
-                ) from None
-            except GeminiVlmLedgerError:
-                # A row that is not ours to send (already dispatched, or settled): no second call.
-                raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
-            if not guarded_handoff:
-                settle_as = "ambiguous"
-            remaining = min(remaining, deadline - asyncio.get_running_loop().time())
-            if remaining <= 0:
-                raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
-            # Recorded when the request goes out: the images are sent whatever the reply holds.
-            seen.image_transfers = tuple(image.transfer for image in prepared.images)
-            try:
-                async with asyncio.timeout(remaining):
-                    contents = self._contents(request, prepared)
-                    seen.sent_pictures = tuple(
-                        SentPicture.of(part.inline_data.data or b"")
-                        for part in contents.parts or ()
-                        if part.inline_data is not None
-                    )
-                    config = self._config(request, prepared, remaining)
-                    generate_content = client.aio.models.generate_content
-                    if (guarded_handoff and asyncio.get_running_loop().time() >= deadline) or (
-                        is_active is not None and not is_active()
-                    ):
-                        raise TimeoutError  # Mapped below like any other expired call.
+            settle_as = "cancelled"  # reserved, nothing sent yet
+            unused = reservation.retries
+            while True:
+                retrying = reservation.follows is not None
+                # Whether a marked attempt is released when it ends before the transport is entered.
+                # The first attempt of an unguarded call counts as sent from its mark on.
+                releasable = guarded_handoff or retrying
+                if retrying:
+                    _require_same_admission(binding, receipt)
+                try:
+                    await run_non_abandonable_thread(self._ledger.dispatch, reservation, is_active)
+                except GeminiVlmDispatchExpiredError:
+                    if retrying:
+                        receipt["retry_stop"] = RETRY_STOP_JOB_ENDED
+                    raise PlannerProviderError(
+                        PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=retrying
+                    ) from None
+                except GeminiVlmLedgerError as refusal:
+                    if retrying:
+                        # The period, the grant or the window changed, or the ledger refused: the
+                        # rate limit stays the reason of the failure.
+                        receipt["retry_stop"] = (
+                            RETRY_STOP_PERIOD_ENDED
+                            if isinstance(refusal, GeminiVlmPeriodEndedError)
+                            else RETRY_STOP_NOT_AUTHORIZED
+                        )
+                        raise _provider_error(FAILURE_RATE_LIMITED) from None
+                    raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+                if not releasable:
                     settle_as = "ambiguous"
-                    seen.sent = True
-                    response = await generate_content(
-                        model=settings.model,
-                        contents=contents,
-                        config=config,
+                remaining = min(
+                    settings.timeout_seconds, deadline - asyncio.get_running_loop().time()
+                )
+                if remaining <= 0:
+                    raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+                # Recorded when the request goes out: the images are sent whatever the reply holds.
+                seen.image_transfers = tuple(image.transfer for image in prepared.images)
+                sent = False  # This attempt; ``seen.sent`` says it of the whole call.
+                try:
+                    async with asyncio.timeout(remaining):
+                        contents = self._contents(request, prepared)
+                        seen.sent_pictures = tuple(
+                            SentPicture.of(part.inline_data.data or b"")
+                            for part in contents.parts or ()
+                            if part.inline_data is not None
+                        )
+                        config = self._config(request, prepared, remaining)
+                        generate_content = client.aio.models.generate_content
+                        # The last wait before the transport: everything that may have changed since
+                        # the mark is read again here or below. Without a grant record (a ledger
+                        # that never held retries) there is no durable grant to compare.
+                        if reservation.grant:
+                            await run_non_abandonable_thread(self._ledger.hand_off, reservation)
+                        if retrying:
+                            _require_same_admission(binding, receipt)
+                        if (releasable and asyncio.get_running_loop().time() >= deadline) or (
+                            is_active is not None and not is_active()
+                        ):
+                            raise TimeoutError  # Mapped below like any other expired call.
+                        settle_as = "ambiguous"
+                        sent = seen.sent = True
+                        response = await generate_content(
+                            model=settings.model,
+                            contents=contents,
+                            config=config,
+                        )
+                except GeminiVlmLedgerError:
+                    # Only ``hand_off`` raises it: nothing was sent, so the mark is released, also
+                    # for the first attempt of an unguarded call.
+                    settle_as, release_mark = "cancelled", True
+                    if retrying:
+                        receipt["retry_stop"] = RETRY_STOP_NOT_AUTHORIZED
+                        raise _provider_error(FAILURE_RATE_LIMITED) from None
+                    raise PlannerProviderError(
+                        PlannerAttemptOutcome.PROVIDER_FAILURE, request_sent=False
+                    ) from None
+                except PlannerProviderError:
+                    raise  # Only ``_require_same_admission`` raises it: nothing was sent.
+                except Exception as error:
+                    failure = _transport_failure(error)
+                    receipt["failure_code"] = failure
+                    if not releasable or sent:
+                        settle_as = FAILURE_CLASSES[failure].state
+                    if failure != FAILURE_RATE_LIMITED or not settings.transport.max_retries:
+                        raise _provider_error(failure) from None
+                    retry_at, stop = self._retry_advice(error, len(unused), deadline)
+                    if stop is not None:
+                        receipt["retry_stop"] = stop
+                        raise _provider_error(failure) from None
+                else:
+                    settle_as = "succeeded"  # a response arrived: it is billed whatever it holds
+                    return self._read_reply(response, validate, seen, receipt, api_key)
+                # The refused attempt is recorded before the wait; the ledger admits no retry
+                # without that record. A failure here leaves the row to the cleanup below.
+                try:
+                    await run_non_abandonable_thread(
+                        self._ledger.settle, reservation, FAILURE_CLASSES[failure].state, receipt
                     )
-            except Exception as error:
-                failure = _transport_failure(error)
-                receipt["failure_code"] = failure
-                if not guarded_handoff or seen.sent:
-                    settle_as = FAILURE_CLASSES[failure].state
-                raise _provider_error(failure) from None
-            settle_as = "succeeded"  # a response arrived: it is billed whatever it holds
-            return self._read_reply(response, validate, seen, receipt, api_key)
+                except Exception:
+                    raise _provider_error(failure) from None
+                reservation, *later = unused
+                unused = tuple(later)
+                settle_as = "cancelled"
+                receipt = dict(call_receipt)
+                if not await wait_for_gemini_retry(retry_at, deadline):
+                    receipt["retry_stop"] = RETRY_STOP_JOB_ENDED
+                    raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
         finally:
             ledger_failed = await self._settle_and_close(
                 reservation,
@@ -773,11 +876,29 @@ class GeminiVlmProvider:
                 settle_as,
                 receipt,
                 client,
-                guarded_handoff=guarded_handoff,
+                unused,
+                release_mark=release_mark,
             )
             if ledger_failed and sys.exc_info()[0] is None:
                 # The settlement could not be written: the row stays counted at its worst case.
                 raise _provider_error(FAILURE_LEDGER_ERROR)
+
+    def _retry_advice(
+        self, error: Exception, retries_left: int, deadline: float
+    ) -> tuple[float | None, str | None]:
+        """When the refused call may be sent again, or the closed reason why it may not."""
+
+        if not retries_left:
+            return None, RETRY_STOP_SPENT
+        retry_at = _advised_retry_at(error)
+        if retry_at is None:
+            return None, RETRY_STOP_NO_ADVICE
+        longest = self._settings.transport.max_retry_after_seconds
+        if retry_at > asyncio.get_running_loop().time() + longest:
+            return None, RETRY_STOP_TOO_LONG
+        if retry_at >= deadline:
+            return None, RETRY_STOP_PAST_DEADLINE
+        return retry_at, None
 
     async def _reserved(self, task: asyncio.Task[GeminiVlmReservation]) -> GeminiVlmReservation:
         """The reservation, or the refusal the stage already maps (nothing is counted)."""
@@ -802,17 +923,21 @@ class GeminiVlmProvider:
         settle_as: GeminiVlmCallState | None,
         receipt: dict[str, object],
         client: _GeminiClient,
+        unused: tuple[GeminiVlmReservation, ...],
         *,
-        guarded_handoff: bool,
+        release_mark: bool,
     ) -> bool:
         """Settle and close in an owned task (a cancel cannot abandon either); ``True`` when the
-        ledger could not record the settlement."""
+        ledger could not record the settlement. ``release_mark``: a first attempt that is
+        ``cancelled`` is released after its mark too, as every retry is. ``unused`` rows were never
+        sent: they are released, and one that cannot be stays counted at its worst case."""
 
         failed = False
 
         async def cleanup() -> None:
             nonlocal failed
             owned = reservation
+            never_sent = unused
             try:
                 # A cancel waits for the reservation thread but may drop its result: adopt the
                 # committed row so it is settled, never orphaned.
@@ -826,13 +951,16 @@ class GeminiVlmProvider:
                     owned = reserve_task.result()
                     if owned.created:
                         settle_state: GeminiVlmCallState | None = "cancelled"
+                        never_sent = owned.retries
                     else:
                         settle_state = None
                 else:
                     settle_state = settle_as
                 if owned is not None and settle_state is not None:
                     try:
-                        if guarded_handoff and settle_state == "cancelled":
+                        # ``cancelled``: the transport was never entered, so a mark is released too.
+                        releasable = release_mark or owned.follows is not None
+                        if releasable and settle_state == "cancelled":
                             await run_non_abandonable_thread(
                                 self._ledger.settle,
                                 owned,
@@ -847,6 +975,11 @@ class GeminiVlmProvider:
                     except Exception:
                         failed = True
                         _LOGGER.warning("gemini_vlm_settlement_failed")
+                for row in never_sent:
+                    try:
+                        await run_non_abandonable_thread(self._ledger.settle, row, "cancelled")
+                    except Exception:
+                        _LOGGER.warning("gemini_vlm_retry_release_failed")
             finally:
                 await _close_client(client)
 
@@ -1167,6 +1300,15 @@ def _exhausted(code: PlannerEscalationFailureCode) -> PlannerProviderError:
     return PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED, escalation_failure_code=code)
 
 
+def _require_same_admission(binding: tuple[str, str], receipt: dict[str, object]) -> None:
+    """End a retry whose job admission was withdrawn or replaced in this task since the first
+    send; the rate limit stays the reason of the failure."""
+
+    if _JOB_BINDING.get() != binding:
+        receipt["retry_stop"] = RETRY_STOP_NOT_AUTHORIZED
+        raise _provider_error(FAILURE_RATE_LIMITED)
+
+
 def _enum_name(value: object) -> str | None:
     name = getattr(value, "name", value)
     return name if type(name) is str else None
@@ -1222,6 +1364,34 @@ def _transport_failure(error: BaseException) -> str:
     return FAILURE_UNEXPECTED_ERROR
 
 
+def _advised_retry_at(error: Exception) -> float | None:
+    """The loop time at which a rate-limited call may be sent again, or ``None`` without one clear
+    answer.
+
+    Google can name the wait twice: in the ``Retry-After`` header and as ``google.rpc.RetryInfo``
+    in the error body. Each that is present must be well formed, and the longer one holds.
+    """
+
+    targets: list[float] = []
+    response = getattr(error, "response", None)
+    if isinstance(response, Response) and response.headers.get_list("retry-after"):
+        header = gemini_retry_at(error)
+        if header is None:
+            return None
+        targets.append(header)
+    body = getattr(error, "details", None)
+    failure = body.get("error") if isinstance(body, Mapping) else None
+    entries = failure.get("details") if isinstance(failure, Mapping) else None
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, Mapping) or entry.get("@type") != _RETRY_INFO_TYPE:
+            continue
+        delay = entry.get("retryDelay")
+        if type(delay) is not str or not _PROTO_DURATION.fullmatch(delay):
+            return None
+        targets.append(asyncio.get_running_loop().time() + float(delay[:-1]))
+    return max(targets, default=None)
+
+
 async def _close_client(client: _GeminiClient) -> None:
     try:
         await client.aio.aclose()
@@ -1258,8 +1428,11 @@ def gemini_provider_from_settings(
         require_sdk_version()
     paths = resolved.project_paths
     try:
-        manifest = load_gemini_job_manifest(paths, block)
-        owned = ledger or GeminiVlmCallLedger(paths, block, manifest)
+        reload_manifest = partial(load_gemini_job_manifest, paths, block)
+        manifest = reload_manifest()
+        owned = ledger or GeminiVlmCallLedger(
+            paths, block, manifest, reload_manifest=reload_manifest
+        )
     except GeminiVlmError:
         raise ProviderSetupError(f"{JOB_NOT_ADMITTED}: the job list is unusable") from None
     except GeminiVlmLedgerError:

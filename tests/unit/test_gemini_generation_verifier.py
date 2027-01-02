@@ -98,6 +98,7 @@ from tests.unit.generation_acceptance_doubles import (
 from tests.unit.generation_pipeline_doubles import GENERATOR, resolved_submission
 from tests.unit.test_claude_escalation import merged
 from tests.unit.test_gemini_vlm_provider import DUMMY_KEY, FakeClient, response, write_key
+from tests.unit.test_gemini_vlm_retry import Script, limited
 from tests.unit.test_generation_pipeline_runtime import JOB, stages
 from tests.unit.test_generation_verifier_select import requirement_runtime_of
 
@@ -528,6 +529,34 @@ async def test_the_role_timeout_decides_below_the_window(
     assert len(rig.calls) == rig.debits() == 1
     if not answered:
         assert [item["code"] for item in record["failures"]] == ["visual_verifier_timeout"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retries", [0, 1])
+async def test_the_window_retries_decide_whether_a_limited_candidate_is_sent_again(
+    project_tmp: Path, retries: int
+) -> None:
+    """T64 slice F: the real route sends again after an explicit HTTP 429, on a row of its own."""
+
+    script = Script(limited("0"), response(reply_text(request_of())))
+    rig = rig_for(project_tmp, script, raw=changed("gemini_vlm.transport.max_retries", retries))
+    record, _ = await verify(rig.source(), request_of())
+
+    assert script.sends == 1 + retries and record["calls_ok"] == retries
+    assert record["ledger_calls"] == 1  # the record counts calls, the ledger holds the attempts
+    assert rig.rows() == [(STAGE, "api_error"), (STAGE, "succeeded")][: 1 + retries]
+
+
+def test_the_role_allowance_holds_every_attempt_of_every_candidate() -> None:
+    raw = changed("gemini_vlm.transport.max_retries", 1)
+    candidates = load(raw).generation_pipeline.verification_candidates(  # type: ignore[union-attr]
+        load(raw).generation_pipeline.n.upper_bound()  # type: ignore[union-attr]
+    )
+    load(changed(f"{POLICY}.max_calls_per_job", 2 * candidates, raw))
+    refused(
+        changed(f"{POLICY}.max_calls_per_job", 2 * candidates - 1, raw),
+        "cannot hold the configured candidates|max_retries",
+    )
 
 
 @pytest.mark.asyncio

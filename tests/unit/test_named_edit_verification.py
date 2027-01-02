@@ -2819,7 +2819,7 @@ def _gemini_named_edit_settings(
         "stage_limits": stage_limits,
         "max_api_errors": 5,
         "day_window_seconds": 86_400,
-        "transport": {"trust_env": False},
+        "transport": {"trust_env": False, "max_retries": 0, "max_retry_after_seconds": 20.0},
         "window": {
             "authorizing_decision": decision,
             "arm_id": f"gemini-edit-{tag}",

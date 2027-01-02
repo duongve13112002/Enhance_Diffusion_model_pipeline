@@ -2789,7 +2789,7 @@
    "file": "src/image_correction/gemini_vlm_ledger.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 11,
+   "entries": 12,
    "reason": "Export list or display label; no user-language matching."
   },
   {
@@ -8172,7 +8172,7 @@
   {"file": "tests/unit/test_gemini_vlm_provider.py", "name": "TRANSPORT_CASES", "class": "test-only", "entries": 14, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-07.md:120."},
   {"file": "tests/unit/test_gemini_vlm_settings.py", "name": "OTHER_PRICE", "class": "test-only", "entries": 5, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-07.md:121."},
   {"file": "tests/unit/test_gemini_vlm_settings.py", "name": "OVERRIDES", "class": "test-only", "entries": 15, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-07.md:122."},
-  {"file": "tests/unit/test_gemini_vlm_settings.py", "name": "REFUSALS", "class": "test-only", "entries": 69, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-07.md:123."},
+  {"file": "tests/unit/test_gemini_vlm_settings.py", "name": "REFUSALS", "class": "test-only", "entries": 71, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-07.md:123."},
   {"file": "tests/unit/test_gen_wire_residuals.py", "name": "FLUX", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-07.md:124."},
   {"file": "tests/unit/test_gen_wire_residuals.py", "name": "QWEN", "class": "test-only", "entries": 1, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-07.md:125."},
   {"file": "tests/unit/test_generation_acceptance.py", "name": "_IDENTITY_CHOICES", "class": "test-only", "entries": 10, "reason": "Test fixture or assertion data. Reviewed in R3_T93_RATCHET_EVIDENCE_4D-tests-07.md:126."},

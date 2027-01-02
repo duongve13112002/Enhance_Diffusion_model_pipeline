@@ -13638,10 +13638,11 @@ class RuntimeSettings(FrozenConfigModel):
                     plan_and_check,
                 ),
             ):
-                if not fits_within(demand, cap):
+                attempts = demand * block.attempts_per_call
+                if not fits_within(attempts, cap):
                     raise ValueError(
                         f"gemini_vlm.{field} cannot hold planning, the rewrite check and "
-                        f"enabled audit and verifier calls: needs {demand}, allows {cap}"
+                        f"enabled audit and verifier calls: needs {attempts}, allows {cap}"
                     )
         if claude is not None and claude.escalation.allows("merged_vlm_primary"):
             raise ValueError(
@@ -13701,13 +13702,17 @@ class RuntimeSettings(FrozenConfigModel):
         return plan_and_check, plan_and_check + audit + verifier
 
     def gemini_edit_check_followups(self) -> dict[str, int | None]:
-        """Per-job allowances for same-window work that a rewrite check must leave room for."""
+        """Per-job attempts of same-window work that a rewrite check must leave room for.
+
+        The role limits below count attempts already; a stage's scheduled calls are turned into
+        attempts here, once."""
 
         block = self.gemini_vlm
         assert block is not None
         followups: dict[str, int | None] = {}
         if GEMINI_EDIT_VERIFIER_STAGE in block.stages:
-            followups[GEMINI_EDIT_VERIFIER_STAGE] = 1  # One visual verification per edit.
+            # One visual verification per edit.
+            followups[GEMINI_EDIT_VERIFIER_STAGE] = block.attempts_per_call
         count = self.count_verification
         if count is not None:
             sam = count.sam
@@ -13732,8 +13737,10 @@ class RuntimeSettings(FrozenConfigModel):
 
         followups = self.gemini_edit_check_followups()
         audit_calls = self._gemini_edit_audit_calls(block)
+        # Each planned call reserves all its attempts in the window.
+        per_call = block.attempts_per_call
         if audit_calls:
-            followups[GEMINI_AUDIT_STAGE] = audit_calls
+            followups[GEMINI_AUDIT_STAGE] = per_call * audit_calls
         job_cap = block.max_calls_per_job
         # Stages outside the merged edit schedule may spend up to the shared job cap. The
         # manifest carries no request details that would justify assuming fewer of those calls.
@@ -13746,23 +13753,23 @@ class RuntimeSettings(FrozenConfigModel):
         whole_job = ceiling if job_cap is None else job_cap
         plan_max = 1 + block.edit_planner.repair_attempts
         downstream = sum(whole_job if cap is None else cap for cap in followups.values())
-        edit_calls = plan_max + downstream
+        edit_calls = per_call * plan_max + downstream
         if self.verification.independence_scope == "trust_all" and verifier_may_attest(
             PROVIDER_GEMINI, self.verification.attesting_providers
         ):
             for attempt_count in range(1, plan_max + 1):
                 # A successful first plan can fit the optional two-call check even when a
                 # repaired plan has to leave that room for mandatory same-window work.
-                checked = attempt_count + downstream + _GEMINI_EDIT_REWRITE_CHECK_CALLS
+                checked = per_call * (attempt_count + _GEMINI_EDIT_REWRITE_CHECK_CALLS) + downstream
                 if fits_within(checked, job_cap):
                     edit_calls = max(edit_calls, checked)
         if audit_calls:
             _, combined_demand = self._gemini_edit_rewrite_demand(block)
-            edit_calls = max(edit_calls, combined_demand)
+            edit_calls = max(edit_calls, per_call * combined_demand)
         if job_cap is not None:
             edit_calls = min(edit_calls, job_cap)
         demand = sum(
-            whole_job if mode in extra_modes else edit_calls if mode == "edit" else 1
+            whole_job if mode in extra_modes else edit_calls if mode == "edit" else per_call
             for mode, _ in manifest.jobs
         )
         if demand > ceiling:
@@ -14225,7 +14232,13 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(f"gemini_vlm.stages lists {stage} exactly when {subject} is gemini")
 
     def _require_gemini_window(
-        self, stage: str, *, subject: str, images: int, job_cap: int | None
+        self,
+        stage: str,
+        *,
+        subject: str,
+        images: int,
+        job_cap: int | None = None,
+        calls: int | None = None,
     ) -> GeminiVlmSettings:
         """The enabled ``gemini_vlm`` window a Gemini role books its calls in (decision 555, 1B).
 
@@ -14233,7 +14246,9 @@ class RuntimeSettings(FrozenConfigModel):
         (``images`` the most images one call carries, 0 for a text-only role) needs
         ``send_images`` and room for them, and the role's per-job limit must fit the
         window's per-job, stage and window limits (``null`` fits only an unlimited one): the
-        profile never states a limit the ledger would silently cut.
+        profile never states a limit the ledger would silently cut. The limit counts attempts, so it
+        must hold one call with its retries. A role without a limit of its own passes the ``calls``
+        one job makes instead.
         """
 
         block = self.gemini_vlm
@@ -14248,6 +14263,13 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 f"{subject} needs gemini_vlm.send_images and room for {images} image(s) per call"
+            )
+        if calls is not None:
+            job_cap = calls * block.attempts_per_call
+        if not fits_within(block.attempts_per_call, job_cap):
+            raise ValueError(
+                f"the per-job limit of {subject} (stage {stage}) cannot hold one call and its "
+                "gemini_vlm.transport.max_retries"
             )
         if (
             not fits_within(job_cap, block.max_calls_per_job)
@@ -14449,6 +14471,11 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 f"gemini_vlm.max_calls_per_job cannot hold {flow} "
                 "concept_selection.max_calls_per_job"
+            )
+        if not fits_within(block.attempts_per_call, selection.max_calls_per_job):
+            raise ValueError(
+                f"{flow} concept_selection.max_calls_per_job cannot hold one call and its "
+                "gemini_vlm.transport.max_retries"
             )
         return self
 
@@ -15003,7 +15030,8 @@ class RuntimeSettings(FrozenConfigModel):
                 f"{subject}.max_prompt_bytes cannot exceed the API's inline request limit "
                 f"({GEMINI_INLINE_REQUEST_BYTE_LIMIT})"
             )
-        if pipeline.verification_candidates(pipeline.n.upper_bound()) > policy.max_calls_per_job:
+        candidates = pipeline.verification_candidates(pipeline.n.upper_bound())
+        if candidates * block.attempts_per_call > policy.max_calls_per_job:
             raise ValueError(f"{subject}.max_calls_per_job cannot hold the configured candidates")
         count = self.count_verification
         if count is not None and count.enforcement.generation != "qualified_route":
@@ -15290,7 +15318,8 @@ class RuntimeSettings(FrozenConfigModel):
             )
         verifier_calls = 1 if "edit_verifier" in block.stages else 0
         planner_calls = 0 if block.edit_planner is None else 1 + block.edit_planner.repair_attempts
-        needed_per_job = minimum + verifier_calls + planner_calls
+        needed_per_job = (minimum + verifier_calls + planner_calls) * block.attempts_per_call
+        minimum *= block.attempts_per_call
         if not fits_within(minimum, block.stage_limits[GEMINI_AUDIT_STAGE]) or not fits_within(
             needed_per_job, block.max_calls_per_job
         ):
@@ -15734,7 +15763,7 @@ class RuntimeSettings(FrozenConfigModel):
                 GEMINI_READER_STAGE,
                 subject="a gemini language_fields reader",
                 images=0,
-                job_cap=calls[PROVIDER_GEMINI],
+                calls=calls[PROVIDER_GEMINI],
             )
         return self
 
@@ -15858,8 +15887,9 @@ class RuntimeSettings(FrozenConfigModel):
                     GEMINI_ENHANCEMENT_STAGE,
                     subject="a gemini prompt enhancement with reference images",
                     images=enhancement.max_reference_images,
-                    job_cap=needed,
+                    calls=needed,
                 )
+        needed *= block.attempts_per_call
         if not any(modes):
             raise ValueError(
                 "a gemini prompt enhancement needs an enhancement mode that calls the model"
@@ -16067,6 +16097,7 @@ class RuntimeSettings(FrozenConfigModel):
                 "a cloud reference judge is refused beside generation retrieval "
                 "(generation bundles are frozen for a local destination only)"
             )
+        needed *= block.attempts_per_call
         if (
             not fits_within(needed, block.stage_limits[GEMINI_REFERENCE_JUDGE_STAGE])
             or not fits_within(needed, block.max_calls_per_job)
@@ -16926,12 +16957,13 @@ class RuntimeSettings(FrozenConfigModel):
                 "a gemini count counter needs gemini listed in verification.attesting_providers"
             )
         cap = block.gemini.max_calls_per_job
-        # One count call weighs one attempt (the client sends no retry).
+        # One count call weighs its first attempt and its possible retries.
+        weight = gemini.attempts_per_call
         if (
-            not admits(1, cap)
+            not admits(weight, cap)
             or not fits_within(cap, gemini.max_calls_per_job)
-            or not fits_within(1, gemini.stage_limits[GEMINI_COUNT_STAGE])
-            or not fits_within(1, gemini.window.max_window_calls)
+            or not fits_within(weight, gemini.stage_limits[GEMINI_COUNT_STAGE])
+            or not fits_within(weight, gemini.window.max_window_calls)
         ):
             raise ValueError(
                 "count_verification.gemini.max_calls_per_job and the gemini_vlm per-job, stage "
