@@ -84,9 +84,11 @@ _WRAPPED_REVISION_KEYS: Final = ("base_protocol_revision", "wrapped_protocol_rev
 _LOCAL_PATTERNS: Final = frozenset({EVIDENCE_PATTERN, ANCHOR_PATTERN})
 
 
-def role_provider(resolved: ResolvedRuntimeSettings, role: str, mode: Mode) -> OpenAIVlmProvider:
+def role_provider(
+    resolved: ResolvedRuntimeSettings, role: str, mode: Mode, *, member_index: int | None = None
+) -> OpenAIVlmProvider:
     block = resolved.settings.openai_vlm
-    backend = bound_backend(resolved.settings, role)
+    backend = bound_backend(resolved.settings, role, member_index=member_index)
     if block is None or backend is None or backend.provider != PROVIDER_OPENAI:
         raise ProviderSetupError("OpenAI role is unavailable")
     provider = provider_from_registry(
@@ -99,6 +101,7 @@ def role_provider(resolved: ResolvedRuntimeSettings, role: str, mode: Mode) -> O
             window_key=block.window.authorizing_decision,
             backend_role=role,
             stage_identity=StageBinding(role, mode),
+            backend_member_index=member_index,
         ),
     )
     if not isinstance(provider, OpenAIVlmProvider):

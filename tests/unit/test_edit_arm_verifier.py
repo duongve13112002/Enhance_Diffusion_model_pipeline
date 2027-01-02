@@ -608,8 +608,10 @@ BASE_LEDGER_STACK: Final = {
     # Decision 1214 (T64 slice B) adds the read-only ``edit_judge_calls`` and lets the owners of the
     # two edit planning roles release a mark they never sent, as the SOURCE count owner does;
     # 82491d97... is the sha before it. No table or reservation rule changed.
+    # T64 slice C replaces that role list: the reservation owner releases an unsent handoff for any
+    # role. dc69ffb6... is the sha before it. No table or reservation rule changed.
     "src/image_correction/claude_call_ledger.py": (
-        "dc69ffb6aef56f1daaff535d40e7eab15a938766fb1e154645ae5698b7eb1a18"
+        "0a93391fb1b54888ee2dead58b1c40fb950bc224b8b775926c0d1568193d3893"
     ),
     "src/image_correction/arm_window_store.py": (
         "460ef741404625f7aabf298179dabc0a965a396b08b370544a389ef1c0643be0"

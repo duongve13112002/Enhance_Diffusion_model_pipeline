@@ -364,7 +364,7 @@ def _job_active(deadline_monotonic: float, monotonic: Callable[[], float]) -> Ca
 
 
 def _handoff_deadline(
-    deadline_monotonic: float, timeout: float, monotonic: Callable[[], float]
+    deadline_monotonic: float, timeout: float | None, monotonic: Callable[[], float]
 ) -> float:
     """The end of the provider call on the running loop's clock; raises once the job expired.
 
@@ -385,7 +385,7 @@ def _handoff_deadline(
     )
     if handed_over >= job_end:
         raise SourceCountExpiredError
-    return min(handed_over + timeout, job_end)
+    return job_end if timeout is None else min(handed_over + timeout, job_end)
 
 
 class VlmSourceCounter:

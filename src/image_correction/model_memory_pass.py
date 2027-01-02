@@ -31,7 +31,12 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    PROVIDER_OPENAI,
+)
 
 # Protocol-bound (decision 347): the exact label of a pass; clients and the report bind to it.
 LABEL: Final = "verified by model memory, no reference"
@@ -146,8 +151,8 @@ def provider_refusal(provider_id: object) -> str | None:
     by ``RuntimeSettings.validate_model_memory_confirmers``). Decision 555 (1B) lets Gemini confirm
     in its own ``model_memory`` stage; any other id has no image-capable adapter."""
 
-    if provider_id not in {PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI}:
-        return f"{CODE_PROVIDER_UNSUPPORTED}: only local, claude and gemini can confirm"
+    if provider_id not in {PROVIDER_LOCAL, PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI}:
+        return f"{CODE_PROVIDER_UNSUPPORTED}: no model-memory adapter for this provider"
     return None
 
 
@@ -210,9 +215,10 @@ class Reading:
     response_sha256: str | None
     call_id: str | None
     served_model: str | None
+    reply_text: str | None = None
 
     def document(self) -> dict[str, Any]:
-        return {
+        value = {
             "candidate_sha256": self.candidate_sha256,
             "requirement_id": self.requirement_id,
             "provider_id": self.provider_id,
@@ -222,6 +228,9 @@ class Reading:
             "call_id": self.call_id,
             "served_model": self.served_model,
         }
+        if self.reply_text is not None:
+            value["reply_text"] = self.reply_text
+        return value
 
 
 def judge(
@@ -262,6 +271,14 @@ def judge(
         if row.verdict != RECOGNISED:
             return False, REASON_NOT_RECOGNISED
         if row.served_model != row.model_id or row.response_sha256 is None:
+            return False, REASON_NOT_RECOGNISED
+        if row.provider_id == PROVIDER_OPENAI and (
+            type(row.call_id) is not str
+            or not row.call_id
+            or type(row.reply_text) is not str
+            or parse_verdict(row.reply_text) != row.verdict
+            or hashlib.sha256(row.reply_text.encode("utf-8")).hexdigest() != row.response_sha256
+        ):
             return False, REASON_NOT_RECOGNISED
     # Each reading's served model equals its configured id; two confirmers that collapse to one
     # model after folding are one model, whatever their pair says.
@@ -362,6 +379,7 @@ def record_is_bound(
                 row["response_sha256"],
                 row["call_id"],
                 row["served_model"],
+                row.get("reply_text"),
             )
             for row in rows
         )
@@ -426,6 +444,7 @@ def record_is_intact(record: object, *, job_id: str, candidate_sha256: str) -> b
                 row["response_sha256"],
                 row["call_id"],
                 row["served_model"],
+                row.get("reply_text"),
             )
             for row in record["readings"]
         )

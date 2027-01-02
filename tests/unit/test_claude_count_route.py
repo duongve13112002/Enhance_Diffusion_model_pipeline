@@ -215,6 +215,10 @@ def capture_preflight(reader: ClaudeCountReader, seen: list[EscalationBatchCapac
 @example(role="count", trigger="primary_vlm_route")
 @example(role="reader", trigger="primary_count_route")
 @example(role="concept_select_primary", trigger="named_primary_route")
+@example(role="edit_concept_select", trigger="primary_vlm_route")
+@example(role="reference_judge", trigger="primary_vlm_route")
+@example(role="mark_inventory", trigger="primary_vlm_route")
+@example(role="mark_inventory", trigger="primary_count_route")
 def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
     role: str, trigger: str
 ) -> None:
@@ -235,6 +239,7 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "sam_concept",
         "edit_concept_select",
         "reference_judge",
+        "mark_inventory",
     }
     known = role in roles and trigger in {
         "per_request",
@@ -254,6 +259,7 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "sam_concept": "primary_vlm_route",  # T-VLM-GAPS-1B
         "edit_concept_select": "primary_vlm_route",  # T64 slice B
         "reference_judge": "primary_vlm_route",  # T64 slice B
+        "mark_inventory": "primary_vlm_route",  # T64 slice C
     }
     # Decisions 755 and 896c/899 add the named primary label for the named primary roles; the
     # reference verifier and concept selector keep their arm label as well (the rewrite role

@@ -76,6 +76,7 @@ from image_correction.qwen_prompt_tokens import QwenPromptCounter
 from image_correction.result_gate import BLOCK_OPTIONAL_CHECKS
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from tests.registry_authority_fixtures import request_for_reviewed_support
+from tests.support.cloud_mark_scope import stated_scopes
 from tests.support.images_edit_mocks import (
     VLLM_OMNI_FLUX2_KLEIN,
     ImagesEditMockServer,
@@ -1053,6 +1054,31 @@ async def run_large_canvas_job(
     return await asyncio.wait_for(
         coordinator.run_until_pause(job.job_id, expected_etag=job.etag), timeout=50.0
     )
+
+
+@pytest.mark.asyncio
+async def test_the_cloud_mark_scope_is_the_reviewed_job_and_its_consent(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompt_sha256 = hashlib.sha256(PROMPT.encode()).hexdigest()
+    stated = stated_scopes(monkeypatch, route_module)
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, registry, _, capabilities = build_executor(
+            project_tmp, mock, monkeypatch, composite=True
+        )
+        mock.candidate_factory = paint_box_candidate(support_box(capabilities))
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "scope-job", ROUTE)
+        authorization = registry.for_job_route(job.job_id, ROUTE)
+        authorization.visual_context = SimpleNamespace(original_prompt_sha256=prompt_sha256)
+        await run_job(coordinator_for(store, executor, capabilities), job)
+    (scope,) = stated
+    assert (scope.job_id, scope.original_prompt_sha256) == (job.job_id, prompt_sha256)
+    # The reviewed policy of this fixture forbids the cloud, so a cloud inventory stays closed.
+    assert scope.allow_cloud is authorization.support_request.policy.allow_cloud is False
+    assert scope.generated_source is None
 
 
 @pytest.mark.asyncio

@@ -136,6 +136,7 @@ ADMISSION_NAMES = frozenset(
     }
 )
 NOT_A_REFERENCE_DECISION = {
+    "concept_provider_clients": "the SAM concept call of the count route, not a reference",
     "correction_jobs": "the edit job store",
     "correction_pipeline": "the edit job pipeline",
     "count_qualification": "qualifies the candidate count route",
@@ -143,6 +144,7 @@ NOT_A_REFERENCE_DECISION = {
     "generation_request_images": "size limits of the corrective edit of a candidate",
     "merged_reference_leak": "judges the rewritten prompt and the candidate, not a reference",
     "merged_vlm_equivalence": "judges the rewritten edit prompt, not a reference",
+    "model_memory_stage": "asks the model-memory confirmers; reached only through lane settings",
     "openai_identity_judge": "compares a candidate with an admitted reference",
     "openai_image_backend": "admits an image generation or edit call",
     "planning_dispatch": "admits an edit whose planning is incomplete",

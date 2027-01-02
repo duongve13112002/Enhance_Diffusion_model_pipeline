@@ -8,11 +8,7 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
-from image_correction.claude_settings import (
-    CLAUDE_CALL_ROLES,
-    CLAUDE_EDIT_PLANNING_ROLES,
-    ClaudeSettings,
-)
+from image_correction.claude_settings import CLAUDE_EDIT_PLANNING_ROLES, ClaudeSettings
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, validate_json_bounded
 from image_correction.paths import ProjectPaths
 
@@ -177,19 +173,17 @@ def validate_capabilities(model: ClaudeModelCapabilities, settings: ClaudeSettin
         raise ClaudeSetupError("Claude model identity is unavailable")
     if not model.vision:
         raise ClaudeSetupError("Claude model snapshot does not cover vision")
+    # A response format override can name an edit planning role whose inference row is absent, so
+    # those roles are checked with or without a row.
+    format_roles = {*settings.role_inference.declared_roles, *CLAUDE_EDIT_PLANNING_ROLES}
     if (
-        any(
-            settings.effective_response_format_mode(role) == "json_schema"
-            for role in CLAUDE_CALL_ROLES
-        )
+        any(settings.effective_response_format_mode(role) == "json_schema" for role in format_roles)
         and not model.structured_output
     ):
         raise ClaudeSetupError("Claude model snapshot does not cover structured output")
     # Every row of the table is checked, whether or not its role is enabled (decision 540): the
     # profile is one reviewed artifact, and a row for a disabled role must not rot unnoticed.
-    for role in CLAUDE_CALL_ROLES:
-        if role in CLAUDE_EDIT_PLANNING_ROLES and getattr(settings.role_inference, role) is None:
-            continue
+    for role in settings.role_inference.declared_roles:
         row = settings.role_inference.for_role(role)
         if row.thinking_mode != "default" and row.thinking_mode not in model.thinking_types:
             raise ClaudeSetupError(f"Claude model snapshot does not cover the {role} thinking type")

@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Annotated, Any, Final, Literal, NamedTuple, Self, get_args
+from typing import Annotated, Any, ClassVar, Final, Literal, NamedTuple, Self, get_args
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -87,9 +87,12 @@ ClaudeCallRole = Literal[
     "sam_concept",
     "reader",
     "prompt_enhancement_primary",
+    "mark_inventory",
 ]
 # Every role a Claude call can carry; ``claude.role_inference`` has exactly one row per entry
-# (decision 540), so a role added here is refused in every profile until its row is written.
+# (decision 540), so a role added here is refused in every profile until its row is written. Only
+# the opt-in rows (``mark_inventory`` and the two edit planning roles) may be absent, and then the
+# role cannot be granted.
 CLAUDE_CALL_ROLES: tuple[ClaudeCallRole, ...] = get_args(ClaudeCallRole)
 CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "planner",
@@ -108,6 +111,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "sam_concept",
     "prompt_enhancement_primary",
     "reader",
+    "mark_inventory",
 )
 ClaudeResponseFormatMode = Literal["json_schema", "prompt_only"]
 CLAUDE_RESPONSE_FORMAT_MODES: tuple[ClaudeResponseFormatMode, ...] = get_args(
@@ -155,8 +159,6 @@ CLAUDE_EDIT_PLANNING_ROLES: Final[tuple[ClaudeCallRole, ...]] = (
     CLAUDE_EDIT_CONCEPT_SELECT_ROLE,
     CLAUDE_REFERENCE_JUDGE_ROLE,
 )
-# An invocation in these roles can release its own dispatch mark before entering the SDK.
-CLAUDE_GUARDED_DISPATCH_ROLES: Final = (CLAUDE_COUNT_ROLE, *CLAUDE_EDIT_PLANNING_ROLES)
 # R3-REFVERIFY-B (decisions 454, 457, 477): the reference verifier's Claude calls. Its own role, so
 # the arm verifier's ``ledger_calls`` (role ``verification_primary``) never counts them and the
 # client does not treat the images as spatial evidence (an EXIF-rotated reference is transposed).
@@ -170,6 +172,9 @@ CLAUDE_MODEL_MEMORY_ROLE: Final = "model_memory_confirm"
 # ledger count; a window grants it by name and the legacy windows never did.
 CLAUDE_SAM_CONCEPT_ROLE: Final = "sam_concept"
 CLAUDE_NAMED_SAM_CONCEPT_TRIGGER: Final = "named_sam_concept"
+# Decision 1214: the non-text source-mark inventory of an edit. Its own role, so its two calls per
+# edit are never mixed with the arm verifier's; a window grants it by name.
+CLAUDE_MARK_INVENTORY_ROLE: Final = "mark_inventory"
 # Decision 755: the primary Claude rewrite. Its own role (never the decision-236 fallback role
 # ``prompt_enhancement``), booked only in a named window through ``named_primary_roles``, with no
 # trigger, no local fallback and no recheck; a failure is the plain prompt (decision 186).
@@ -189,6 +194,7 @@ CLAUDE_ARM_ROLES: Final = (
     CLAUDE_REFERENCE_VERIFY_ROLE,
     CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_SAM_CONCEPT_ROLE,
+    CLAUDE_MARK_INVENTORY_ROLE,
 )
 CLAUDE_STANDALONE_ARM_ROLES: Final = ("planner", "reader")
 
@@ -210,6 +216,7 @@ ClaudeArmRole = Literal[
     "reference_verify_primary",
     "model_memory_confirm",
     "sam_concept",
+    "mark_inventory",
     "planner",
     "reader",
 ]
@@ -372,10 +379,14 @@ class ClaudeConfigModel(BaseModel):
         extra="forbid", frozen=True, hide_input_in_errors=True, allow_inf_nan=False
     )
 
+    # Settings that may be absent because one opt-in role needs them (the block says when).
+    role_only_fields: ClassVar[frozenset[str]] = frozenset()
+
     @model_validator(mode="before")
     @classmethod
     def explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        required = set(cls.model_fields) - cls.role_only_fields
+        if isinstance(value, Mapping) and required.difference(value):
             raise ValueError("Claude profile must declare every setting explicitly")
         return value
 
@@ -1571,7 +1582,16 @@ class ClaudeRoleInference(ClaudeConfigModel):
 
 
 class ClaudeRoleInferenceTable(ClaudeConfigModel):
-    """One required row per ``ClaudeCallRole``: no inherited default, no fallback row."""
+    """One row per ``ClaudeCallRole``: no inherited default, no fallback row.
+
+    Every row is required but those of the opt-in roles (``role_only_fields``): a profile without
+    such a row cannot grant that role (``ClaudeSettings`` refuses the grant by name), so an older
+    reviewed profile keeps its bytes.
+    """
+
+    role_only_fields: ClassVar[frozenset[str]] = frozenset(
+        {CLAUDE_MARK_INVENTORY_ROLE, *CLAUDE_EDIT_PLANNING_ROLES}
+    )
 
     planner: ClaudeRoleInference
     audit: ClaudeRoleInference
@@ -1595,22 +1615,25 @@ class ClaudeRoleInferenceTable(ClaudeConfigModel):
     reader: ClaudeRoleInference
     # Decision 755: the named primary rewrite.
     prompt_enhancement_primary: ClaudeRoleInference
+    mark_inventory: ClaudeRoleInference | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
-    @model_validator(mode="before")
-    @classmethod
-    def explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(
-            value, CLAUDE_EDIT_PLANNING_ROLES
-        ):
-            raise ValueError("Claude profile must declare every setting explicitly")
-        return value
+    @property
+    def declared_roles(self) -> tuple[ClaudeCallRole, ...]:
+        """The roles this profile states a row for: the only ones a call may use."""
+
+        return tuple(role for role in CLAUDE_CALL_ROLES if getattr(self, role) is not None)
 
     def for_role(self, role: ClaudeCallRole) -> ClaudeRoleInference:
         if role not in CLAUDE_CALL_ROLES:
             raise ValueError("unknown Claude role")
         row: ClaudeRoleInference | None = getattr(self, role)
         if row is None:
-            raise ValueError(f"Claude needs an explicit inference row for {role}")
+            raise ValueError(
+                f"claude.role_inference has no row for {role}: a granted role needs an explicit "
+                "inference row"
+            )
         return row
 
 
@@ -1752,12 +1775,21 @@ class ClaudeSettings(ClaudeConfigModel):
         _under(self.evidence_directory, "runs")
         if (self.prompt_cache == "system") != (self.prompt_cache_ttl is not None):
             raise ValueError("Claude cache TTL must be explicit exactly when system caching is on")
+        if (
+            self.escalation.primary_vlm_arm.declared
+            and self.escalation.primary_vlm_arm.grants(CLAUDE_MARK_INVENTORY_ROLE)
+            and self.role_inference.mark_inventory is None
+        ):
+            raise ValueError(
+                "claude.role_inference.mark_inventory is required while "
+                "claude.escalation.primary_vlm_arm grants mark_inventory"
+            )
+        # An edit planning role that the profile grants without a row is refused by ``for_role``.
         rows = [
             self.role_inference.for_role(role)
             for role in CLAUDE_CALL_ROLES
-            if role not in CLAUDE_EDIT_PLANNING_ROLES
-            or self.escalation.allows(role)
-            or getattr(self.role_inference, role) is not None
+            if role in self.role_inference.declared_roles
+            or (role in CLAUDE_EDIT_PLANNING_ROLES and self.escalation.allows(role))
         ]
         if any(
             row.thinking_budget_tokens is not None

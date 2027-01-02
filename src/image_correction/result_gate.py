@@ -268,6 +268,10 @@ def _source_mark_decision(
         or technical is None
         or record.source_sha256 != technical.source_sha256
         or record.candidate_sha256 != technical.candidate_sha256
+        or (
+            record.non_text_cloud_job_sha256 is not None
+            and record.non_text_cloud_job_sha256 != marks.cloud_job_sha256
+        )
     ):
         outcome, reason = SourceMarkOutcome.UNVERIFIED, SOURCE_MARK_MISBOUND_REASON
     else:

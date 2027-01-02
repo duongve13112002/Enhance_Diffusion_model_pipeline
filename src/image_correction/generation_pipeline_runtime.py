@@ -290,6 +290,7 @@ from image_correction.model_memory_stage import (
 from image_correction.model_memory_stage import (
     ConfirmerHandle,
     ModelMemoryStage,
+    OpenAIModelMemoryVerifier,
     StageLimits,
 )
 from image_correction.ocr_client import text_readers_from_settings
@@ -2049,6 +2050,7 @@ class ProductionGenerationStages:
             candidates=candidates,
             remaining=lambda: context.deadline_monotonic - time.monotonic(),
             cancelled=context.cancelled,
+            deadline_monotonic=context.deadline_monotonic,
         )
 
     def _reference_refusal(self, context: StageContext, original_prompt_sha256: str) -> str | None:
@@ -3650,6 +3652,27 @@ def model_memory_stage_from_settings(
                     confirmer.model_id,
                     gemini,
                     gemini.admission_refusal,
+                    confirmer.timeout_seconds,
+                )
+            )
+        elif confirmer.provider_id == PROVIDER_OPENAI:
+            from image_correction.openai_audit_enhancement import role_provider
+            from image_correction.openai_vlm_settings import MODEL_MEMORY_STAGE
+
+            share = (
+                None
+                if block.max_calls_per_job is None
+                else block.max_calls_per_job // len(block.confirmers)
+            )
+            openai = OpenAIModelMemoryVerifier(
+                role_provider(resolved, MODEL_MEMORY_STAGE, "generate", member_index=index), share
+            )
+            handles.append(
+                ConfirmerHandle(
+                    confirmer.provider_id,
+                    confirmer.model_id,
+                    openai,
+                    openai.admission_refusal,
                     confirmer.timeout_seconds,
                 )
             )

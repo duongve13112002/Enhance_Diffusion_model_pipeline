@@ -253,7 +253,7 @@ def test_a_gemini_confirmer_is_a_provider_choice_the_runtime_profile_gates() -> 
 
 
 @pytest.mark.parametrize(
-    "provider", ["openai", "qwen", "claude-api", "LOCAL", "", "local ", "x" * 70]
+    "provider", ["unregistered", "qwen", "claude-api", "LOCAL", "", "local ", "x" * 70]
 )
 def test_an_unknown_or_legacy_provider_is_refused(provider: str) -> None:
     pair = [

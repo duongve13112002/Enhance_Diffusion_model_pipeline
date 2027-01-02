@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import logging
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -92,6 +93,7 @@ def facts(**changes: Any) -> FamilyFacts:
             "concept_select_primary",
             "model_memory_confirm",
             "sam_concept",
+            "mark_inventory",
         }
     )
     base: dict[str, Any] = {
@@ -449,6 +451,10 @@ def test_a_cloud_attesting_role_needs_a_listing_and_a_local_one_does_not(role: s
     )
     check(bound("haiku"), need, attesting_providers=("claude",))
     check(bound("qwen"), {role: reading(role)}, attesting_providers=())
+    # A use that can only lower a result needs no listing.
+    check(
+        bound("haiku"), {role: replace(need[role], attests=False)}, attesting_providers=("local",)
+    )
 
 
 def test_attestation_never_depends_on_the_backend_name() -> None:

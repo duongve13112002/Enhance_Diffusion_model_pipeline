@@ -113,10 +113,6 @@ SIZE = (256, 256)  # the smallest picture the overlay's transfer rule sends unch
 UNUSED_OR_UNGRANTED = (
     "stages lists generation_verifier exactly when the generation verifier is gemini"
 )
-UNSENT_MARK_GAP = (
-    "gemini_vlm_provider.py (guarded_count) and gemini_vlm_ledger.py (settle) release an unsent "
-    "dispatch mark for the stage count only; slice D may not change those files"
-)
 
 
 # --- profile builders ---
@@ -930,7 +926,6 @@ class JumpingClock:
 # The reads of one whole call: handoff check, remaining time, before the reservation, twice under
 # the ledger lock, before the send, at acceptance.
 CLOCK_READS = 7
-BEFORE_SEND = 5
 
 
 @pytest.mark.asyncio
@@ -943,18 +938,7 @@ async def test_the_whole_call_reads_the_deadline_at_every_step(project_tmp: Path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "fresh",
-    [
-        pytest.param(
-            index,
-            marks=[pytest.mark.xfail(strict=True, reason=UNSENT_MARK_GAP)]
-            if index == BEFORE_SEND
-            else [],
-        )
-        for index in range(CLOCK_READS)
-    ],
-)
+@pytest.mark.parametrize("fresh", range(CLOCK_READS))
 async def test_a_clock_that_passes_the_deadline_never_debits_without_a_send(
     project_tmp: Path, fresh: int
 ) -> None:

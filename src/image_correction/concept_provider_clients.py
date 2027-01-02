@@ -25,7 +25,10 @@ provider is listed in ``verification.attesting_providers`` (decision 564).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import math
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -35,20 +38,33 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from image_correction.call_limits import admits
+from image_correction.count_source_counter import _handoff_deadline
 from image_correction.generation_reference_verification import VerifierReply
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.language_tag import normalize_language_tag
+from image_correction.openai_vlm_settings import SAM_CONCEPT_STAGE, CallAdmission, StageContract
 from image_correction.qwen_client import (
     LocalImageAttachment,
     OwnedRawResponse,
     QwenClientError,
     QwenValidatedResult,
+    parse_single_json_object,
 )
-from image_correction.sam_count_route import SAM_CONCEPT_REVISION
+from image_correction.route_a_reply_capture import ReplyCapture
+from image_correction.sam_count_route import (
+    CONCEPT_SCHEMA,
+    SAM_CONCEPT_REVISION,
+    concept_phrase,
+    parse_concept_reply,
+    render_concept_prompt,
+)
 from image_correction.vlm_prompts import RenderedVlmPrompt
-from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI
+from image_correction.vlm_providers import ProviderRequest, ProviderSetupError
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.openai_vlm_provider import OpenAIVlmProvider
 
 # Protocol-bound: the stage name of the owned raw response and the Claude ledger call-id prefix.
 CONCEPT_CALL_STAGE: Final = "sam_concept"
@@ -150,6 +166,7 @@ class _Job:
     job_id: str
     allow_cloud: bool
     original_prompt_sha256: str
+    deadline_monotonic: float | None
 
 
 class CloudConceptClient:
@@ -163,8 +180,8 @@ class CloudConceptClient:
         counter: JobCallCounter,
         ceiling: JobCallCounter | None = None,
     ) -> None:
-        if provider_id not in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
-            raise ValueError("a cloud concept client serves claude or gemini")
+        if provider_id not in {PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI}:
+            raise ValueError("unsupported cloud concept provider")
         self.provider_id = provider_id
         self._verifier = verifier
         self._counter = counter
@@ -210,12 +227,17 @@ class CloudConceptClient:
         return None
 
     def bind_job(
-        self, *, job_id: str, allow_cloud: bool, original_prompt_sha256: str | None
+        self,
+        *,
+        job_id: str,
+        allow_cloud: bool,
+        original_prompt_sha256: str | None,
+        deadline_monotonic: float | None = None,
     ) -> None:
         """Name the job whose calls this client books (a later call needs it admitted)."""
 
         self._job = (
-            _Job(job_id, allow_cloud, original_prompt_sha256)
+            _Job(job_id, allow_cloud, original_prompt_sha256, deadline_monotonic)
             if type(original_prompt_sha256) is str and original_prompt_sha256 and job_id
             else None
         )
@@ -249,7 +271,16 @@ class CloudConceptClient:
         try:
             verifier = self._verifier
             invoke: Callable[..., VerifierReply] = verifier
-            if self.provider_id == PROVIDER_CLAUDE:
+            if self.provider_id == PROVIDER_OPENAI:
+                if not isinstance(verifier, OpenAISamConceptVerifier):
+                    raise ValueError("OpenAI concept verifier identity differs")
+                invoke = partial(
+                    verifier,
+                    original_prompt_sha256=job.original_prompt_sha256,
+                    allow_cloud=job.allow_cloud,
+                    deadline_monotonic=job.deadline_monotonic,
+                )
+            elif self.provider_id == PROVIDER_CLAUDE:
                 from image_correction.claude_reference_verifier import ClaudeReferenceVerifier
 
                 if isinstance(verifier, ClaudeReferenceVerifier):
@@ -285,7 +316,11 @@ class CloudConceptClient:
             finish_reason="stop",
             model_identity=self._verifier.model_id,
             provider_id=self.provider_id,
-            request_sha256=_request_sha256(self.provider_id, self._verifier.model_id, prompt),
+            request_sha256=(
+                reply.request_sha256
+                if isinstance(reply, _OpenAISamReply)
+                else _request_sha256(self.provider_id, self._verifier.model_id, prompt)
+            ),
             call_id_sha256=hashlib.sha256((reply.call_id or "").encode("utf-8")).hexdigest(),
             prompt_revision=SAM_CONCEPT_REVISION,
             identity_verified=True,
@@ -363,7 +398,19 @@ def cloud_concept_client_factory(
     provider = sam.concept_provider_id
     cap = sam.concept_max_calls_per_job
     verifier: ConceptVerifier
-    if provider == PROVIDER_GEMINI:
+    if provider == PROVIDER_OPENAI:
+        from image_correction.openai_audit_enhancement import role_provider
+
+        limits = sam.openai_concept
+        if limits is None:
+            raise ValueError("count_verification.sam.openai_concept is required")
+        cap = limits.max_calls_per_job
+        verifier = OpenAISamConceptVerifier(
+            role_provider(resolved, SAM_CONCEPT_STAGE, "edit"),
+            max_calls_per_job=limits.max_calls_per_job,
+            timeout_seconds=float(limits.timeout_seconds),
+        )
+    elif provider == PROVIDER_GEMINI:
         from image_correction.gemini_generation_verifiers import (
             gemini_generation_verifier_from_settings,
         )
@@ -408,6 +455,144 @@ def cloud_concept_client_factory(
         )
 
     return owned
+
+
+def _validate_reply(value: Mapping[str, Any]) -> None:
+    phrase = parse_concept_reply(value)
+    if phrase is not None and concept_phrase(phrase) is None:
+        raise ValueError("invalid English SAM concept")
+
+
+class SamConceptCodec:
+    @property
+    def schemas(self) -> tuple[dict[str, Any], ...]:
+        return (dict(CONCEPT_SCHEMA),)
+
+    def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+        value = parse_single_json_object(request.user_text, len(request.user_text.encode()))
+        entity, tags = value.get("entity"), value.get("languages")
+        if (
+            type(entity) is not str
+            or not entity.strip()
+            or type(tags) is not list
+            or any(type(tag) is not str or normalize_language_tag(tag) != tag for tag in tags)
+        ):
+            raise ValueError("invalid OpenAI SAM concept input")
+        prompt, schema = render_concept_prompt(entity, frozenset(tags))
+        if (
+            admission.role != SAM_CONCEPT_STAGE
+            or request.prompt_revision != SAM_CONCEPT_REVISION
+            or request.system_text != prompt.system_text
+            or request.user_text != prompt.user_text
+            or request.schema != schema
+            or request.images
+        ):
+            raise ValueError("OpenAI SAM concept input differs from its codec")
+        return StageContract(SAM_CONCEPT_REVISION, prompt.system_text, schema, (), _validate_reply)
+
+
+@dataclass(frozen=True)
+class _OpenAISamReply(VerifierReply):
+    request_sha256: str = ""
+
+
+class OpenAISamConceptVerifier:
+    def __init__(
+        self, provider: OpenAIVlmProvider, *, max_calls_per_job: int, timeout_seconds: float
+    ) -> None:
+        self._provider = provider
+        self._cap = max_calls_per_job
+        self._timeout = timeout_seconds
+        self.model_id = provider.model_id
+
+    def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
+        return self._provider.admission_refusal(
+            allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
+        )
+
+    def booked_calls(self, job_prefix: str) -> int:
+        return self._provider.booked_calls(job_prefix)
+
+    def window_remaining(self) -> int:
+        return self._provider.window_remaining()
+
+    def __call__(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[Any],
+        owner_run_id: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float,
+        original_prompt_sha256: str = "",
+        allow_cloud: bool = False,
+        deadline_monotonic: float | None = None,
+    ) -> VerifierReply:
+        if images or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise ProviderSetupError("OpenAI SAM concept needs a bounded text-only request")
+        timeout = min(timeout_seconds, self._timeout)
+        if deadline_monotonic is not None and not math.isfinite(deadline_monotonic):
+            raise ProviderSetupError("OpenAI SAM concept needs a finite job deadline")
+
+        def active() -> bool:
+            return deadline_monotonic is None or time.monotonic() < deadline_monotonic
+
+        async def complete() -> VerifierReply:
+            provider = self._provider
+            refusal = self.admission_refusal(
+                allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
+            )
+            if refusal is not None:
+                raise ProviderSetupError(refusal)
+            identity = provider.bind_transfers(job_id=owner_run_id, produced={})
+            keyword = hashlib.sha256(user_text.encode()).hexdigest()
+            request = ProviderRequest(
+                call_id=await provider.call_id(owner_run_id, keyword),
+                prompt_revision=SAM_CONCEPT_REVISION,
+                system_text=system_text,
+                user_text=user_text,
+                schema=response_schema,
+                identity=identity,
+            )
+            deadline = (
+                asyncio.get_running_loop().time() + timeout
+                if deadline_monotonic is None
+                else _handoff_deadline(deadline_monotonic, None, time.monotonic)
+            )
+            reply = await provider.complete(
+                request,
+                _validate_reply,
+                job_id=owner_run_id,
+                deadline=deadline,
+                role_cap=self._cap,
+                seen=ReplyCapture(),
+                send_once=True,
+                is_active=active,
+                dispatch_is_active=active,
+                handoff_timeout_seconds=timeout,
+            )
+            if (
+                not active()
+                or asyncio.get_running_loop().time() >= deadline
+                or reply.identity_verified is not True
+                or not reply.ledger_call_id
+                or not reply.request_sha256
+            ):
+                raise ProviderSetupError("OpenAI SAM concept reply has no current binding")
+            return _OpenAISamReply(
+                reply.content,
+                reply.sha256,
+                self.model_id,
+                call_id=reply.ledger_call_id,
+                request_sha256=reply.request_sha256,
+            )
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(complete())
+        raise ProviderSetupError("OpenAI SAM concept requires a worker thread")
 
 
 __all__ = [

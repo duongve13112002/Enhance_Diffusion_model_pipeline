@@ -397,7 +397,7 @@ def test_a_reply_whose_digest_disagrees_is_a_failed_call() -> None:
 
 
 def test_a_provider_outside_the_cloud_vocabulary_is_refused() -> None:
-    with pytest.raises(ValueError, match="claude or gemini"):
+    with pytest.raises(ValueError, match="unsupported cloud concept provider"):
         CloudConceptClient(
             provider_id="local", verifier=DoubleVerifier(), counter=JobCallCounter(None)
         )

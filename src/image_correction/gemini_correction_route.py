@@ -21,6 +21,7 @@ from image_correction.candidate_coordinator import (
     CandidateRouteRefusalError,
 )
 from image_correction.candidate_text import text_scope_plan_digest, text_shadow_from_settings
+from image_correction.cloud_mark_judge import MarkJobScope
 from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
     ResolvedRuntimeSettings,
@@ -465,11 +466,12 @@ class GeminiCorrectionRouteExecutor:
             sam = self._sam_client_factory()
             owned.own_cleanup(sam.close)
             runtime_settings = self._resolved.settings
+            authority = self._registry.resolve_authority(authorization)
             visual = visual_pipeline_verifier_from_settings(
                 self._resolved,
                 context=authorization.visual_context,
                 reviewed_plan=authorization.support_request.reviewed_plan,
-                authority=self._registry.resolve_authority(authorization),
+                authority=authority,
                 allow_cloud=authorization.support_request.policy.allow_cloud,
                 escalation_job_id=context.job_id,
                 count_source_references=editor_count_source_references(
@@ -651,7 +653,19 @@ class GeminiCorrectionRouteExecutor:
                 optional_policy=optional_check_policy_from(self._resolved.settings),
                 global_structure=global_structure_parameters_from(self._resolved.settings),
                 global_structure_decides=global_structure_decides_from(self._resolved.settings),
-                text_mark_shadow=text_shadow_from_settings(self._resolved),
+                text_mark_shadow=text_shadow_from_settings(
+                    self._resolved,
+                    mark_scope=lambda: MarkJobScope(
+                        job_id=context.job_id,
+                        allow_cloud=authorization.support_request.policy.allow_cloud,
+                        original_prompt_sha256=authorization.visual_context.original_prompt_sha256,
+                        generated_source=authority.generated_source,
+                        cancelled=lambda: owned.cancelled.is_set() or context.cancel_requested(),
+                        dispatch_cancelled=lambda: (
+                            owned.cancelled.is_set() or dispatch_cancel_requested()
+                        ),
+                    ),
+                ),
                 text_plan_sha256=verified_text_plan[0] if verified_text_plan else None,
             )
             support_remaining = context.support_deadline_monotonic - time.monotonic()

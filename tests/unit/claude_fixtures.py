@@ -17,7 +17,13 @@ from PIL import Image
 
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_client import ClaudeImage, ClaudeStageClient, ClaudeStageRequest
-from image_correction.claude_settings import ClaudeEscalationBudget, ClaudeSettings, ClaudeUsdBudget
+from image_correction.claude_settings import (
+    CLAUDE_EDIT_PLANNING_ROLES,
+    CLAUDE_MARK_INVENTORY_ROLE,
+    ClaudeEscalationBudget,
+    ClaudeSettings,
+    ClaudeUsdBudget,
+)
 from image_correction.claude_usd_budget import ClaudeUsdCall
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
@@ -100,6 +106,14 @@ def profile() -> dict[str, Any]:
     budget = value["escalation"]["budget"]
     budget["usd"] = unrestricted_usd(budget["usd"])
     return value
+
+
+def every_role_row() -> dict[str, Any]:
+    """The profile's ``role_inference`` with a row for each opt-in role it leaves out or null."""
+
+    table: dict[str, Any] = profile()["role_inference"]
+    planning = {role: dict(table["concept_select_primary"]) for role in CLAUDE_EDIT_PLANNING_ROLES}
+    return table | planning | {CLAUDE_MARK_INVENTORY_ROLE: dict(table["verification"])}
 
 
 def settings(**updates: Any) -> ClaudeSettings:

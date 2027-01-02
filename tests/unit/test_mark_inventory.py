@@ -192,11 +192,12 @@ def _refuse(raw: dict[str, Any], match: str) -> None:
     [
         ("claude", MARK_INVENTORY_CLOUD_CODE),
         ("gemini", MARK_INVENTORY_CLOUD_CODE),
+        ("openai", MARK_INVENTORY_CLOUD_CODE),
         ("qwen", "vlm_provider_legacy_id"),
         ("other", "vlm_provider_unknown"),
     ],
 )
-def test_only_the_local_provider_loads(provider: str, match: str) -> None:
+def test_a_provider_without_its_lane_grant_is_refused(provider: str, match: str) -> None:
     raw = _enforce_raw()
     _inventory(raw)["provider_id"] = provider
     _refuse(raw, match)
@@ -618,9 +619,12 @@ def record(outcome: SourceMarkOutcome, **updates: Any) -> SourceMarkRecord:
     return SourceMarkRecord(**values)
 
 
-def gated(report: Any, marks: SourceMarkRecord | None):
+def gated(report: Any, marks: SourceMarkRecord | None, *, cloud_job_sha256: str | None = None):
     return apply_result_gate(
-        gate_fixtures.gate(report, source_marks=SourceMarkGateInput(record=marks))
+        gate_fixtures.gate(
+            report,
+            source_marks=SourceMarkGateInput(record=marks, cloud_job_sha256=cloud_job_sha256),
+        )
     )
 
 
@@ -647,6 +651,35 @@ def test_the_gate_maps_enforced_source_marks_fail_closed() -> None:
         misbound = gated(passing, record(SourceMarkOutcome.PASSED, **{field: "e" * 64}))
         assert misbound.status is FinalResultStatus.NEEDS_REVIEW, field
         assert misbound.reason_codes == (SOURCE_MARK_MISBOUND_REASON,), field
+
+
+@pytest.mark.parametrize(
+    "expected_job", [None, "a" * 64, "b" * 64], ids=["missing", "own", "foreign"]
+)
+def test_a_stored_cloud_mark_verdict_can_only_block_its_own_job(expected_job: str | None) -> None:
+    original = record(
+        SourceMarkOutcome.FAILED,
+        non_text_cloud_job_sha256="a" * 64,
+        non_text_inventory_sha256="c" * 64,
+        non_text_compare_sha256="d" * 64,
+    )
+    restored = SourceMarkRecord.model_validate_json(original.model_dump_json())
+    decision = gated(gate_fixtures.visual_report(), restored, cloud_job_sha256=expected_job)
+    if expected_job == original.non_text_cloud_job_sha256:
+        assert decision.status is FinalResultStatus.NOT_COMPLETED
+        assert decision.reason_codes == (SOURCE_MARK_CHANGED_REASON,)
+    else:
+        assert decision.status is FinalResultStatus.NEEDS_REVIEW
+        assert decision.reason_codes == (SOURCE_MARK_MISBOUND_REASON,)
+
+
+@given(jobs=st.lists(st.binary(min_size=32, max_size=32), min_size=2, max_size=2, unique=True))
+def test_cloud_mark_gate_uses_exact_job_hash_equality(jobs: list[bytes]) -> None:
+    owner, foreign = (job.hex() for job in jobs)
+    actual = record(SourceMarkOutcome.FAILED, non_text_cloud_job_sha256=owner)
+    decision = gated(gate_fixtures.visual_report(), actual, cloud_job_sha256=foreign)
+    assert decision.status is FinalResultStatus.NEEDS_REVIEW
+    assert decision.reason_codes == (SOURCE_MARK_MISBOUND_REASON,)
 
 
 def test_the_gate_escalates_a_review_and_keeps_other_statuses() -> None:

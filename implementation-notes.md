@@ -16,6 +16,23 @@ Stage `generation_verifier` of the `gemini_vlm` window checks each generated can
 
 Accepted residual: stages granted together share the window's aggregate allowance, so a typed edit can spend through another granted stage such as `concept_select`. This is existing behaviour and is not changed.
 
+## Non-text marks on OpenAI, Claude and Gemini (T64 slice C, decision 1214, R-261, R-267)
+
+`mark_inventory` runs on the profile's granted cloud lane in `block_only` pending a qualification rule. Cloud requests and readings bind job and call. A changed displayed frame is refused because existing source boxes would be wrong on the resized image. Offline evidence only, 0 live calls. [Rules and grants](docs/note/R3-text-check.md)
+
+- Claude grants the role through the arm's `granted_roles`, as for every other arm role, so there is no separate switch under `claude.escalation.roles`.
+- `claude.role_inference.mark_inventory` may be absent while the arm does not grant the role. Older profiles keep their bytes and digests.
+- SAM translation requires the OpenAI reply echo. SAM and model memory start their separate call allowance in the HTTP request hook after the guarded debit. The job deadline still bounds admission and acceptance.
+- A Claude mark timeout without a response keeps the possibly sent call in the durable role and USD accounting. Release stays limited to a reservation owned by the invocation that can prove it stopped before sending.
+
+Integration with slices B and D: each lane has one release rule. On OpenAI the roles in `OWNED_HANDOFF_ROLES` (slice B's two edit planning roles included) share one handoff timer and one release. On Claude and Gemini any role whose caller passes a dispatch guard is covered, which closes slice D's unsent `generation_verifier` debit. Both slices had added a provider method `booked_calls` with different results; the judge's row reader is now `booked_judge_calls`.
+
+Residuals:
+
+- PM decision pending user review: cloud mark `attest` is refused until the owner decides a qualification rule.
+- Raise before a live mark run (profile values): the committed OpenAI example overlay (24,000 bytes, PNG only) refuses ordinary photos on the mark lane, and the Gemini example refuses pictures above 1024 px.
+- The timer start of the OpenAI roles shipped before T64 slices B and C is unchanged.
+
 ## Rotated photos in the cloud picture checks and audits (T64 slice E, decisions 1215, 1221, R-261, R-267)
 
 Claude, Gemini and OpenAI checks accept a rotated photo and send it upright. Receipts, SOURCE counts and replies bind the original and the sent hash; each cloud audit call stores its own picture record beside the reply. Offline evidence only, 0 live calls. [Transfer rules](docs/note/R3-vlm-image-transfer-limits.md), [Claude forms](docs/note/N070-claude-provider-implementation.md)

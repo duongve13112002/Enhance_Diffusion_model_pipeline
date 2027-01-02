@@ -43,7 +43,6 @@ from image_correction.claude_settings import (
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_STORAGE_BOUND,
     CLAUDE_ESCALATION_TRIGGERS,
-    CLAUDE_GUARDED_DISPATCH_ROLES,
     CLAUDE_NAMED_PRIMARY_ROLES,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     CLAUDE_PRIMARY_REWRITE_ROLE,
@@ -1941,15 +1940,11 @@ class ClaudeCallLedger:
                 if row[0] != state or row[1] != raw:
                     raise ClaudeLedgerError()
                 return
-            # Only the dispatch owner can attest that it never entered the SDK.
-            release_mark = (
-                unsent_after_mark
-                and escalation
-                and reservation.role in CLAUDE_GUARDED_DISPATCH_ROLES
-            )
+            # Only the dispatch owner can attest that it never entered the SDK. The reservation
+            # token identifies that owner, regardless of role.
             if (
                 row[0] not in {"reserved", "dispatch_started"}
-                or (row[0] == "dispatch_started" and state == "cancelled" and not release_mark)
+                or (row[0] == "dispatch_started" and state == "cancelled" and not unsent_after_mark)
                 or (state == "no_response" and row[0] != "dispatch_started")
             ):
                 raise ClaudeLedgerError()

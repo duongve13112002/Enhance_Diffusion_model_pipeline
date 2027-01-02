@@ -69,6 +69,7 @@ from .claude_capabilities import ClaudeModelCapabilities, load_capabilities, res
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_EDIT_CONCEPT_SELECT_ROLE,
+    CLAUDE_MARK_INVENTORY_ROLE,
     CLAUDE_MODEL_MEMORY_ROLE,
     CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
     CLAUDE_PRIMARY_REWRITE_ROLE,
@@ -146,6 +147,7 @@ from .gemini_vlm_settings import (
     GEMINI_EDIT_VERIFIER_STAGE,
     GEMINI_ENHANCEMENT_STAGE,
     GEMINI_GENERATION_VERIFIER_STAGE,
+    GEMINI_MARK_INVENTORY_STAGE,
     GEMINI_MODEL_MEMORY_STAGE,
     GEMINI_READER_STAGE,
     GEMINI_REFERENCE_JUDGE_STAGE,
@@ -202,10 +204,13 @@ from .openai_vlm_settings import (
 from .openai_vlm_settings import (
     GENERATION_COUNT_STAGE,
     IMAGE_READER_STAGE,
+    MARK_INVENTORY_STAGE,
     MERGED_STAGE,
+    MODEL_MEMORY_STAGE,
     MODEL_TEXT_READER_STAGE,
     PLANNER_STAGE,
     REVIEWED_READER_STAGE,
+    SAM_CONCEPT_STAGE,
     SOURCE_COUNT_STAGE,
     OpenAIVlmSettings,
     check_selection_schema,
@@ -8624,6 +8629,11 @@ class OpenAISourceCountSettings(FrozenConfigModel):
     max_calls_per_job: StrictInt = Field(ge=1)
 
 
+class OpenAISamConceptSettings(FrozenConfigModel):
+    max_calls_per_job: StrictInt = Field(ge=1)
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+
+
 class SamCountRouteSettings(FrozenConfigModel):
     """SAM 3 instance counts: method B's SOURCE counter, and the ``sam`` route's reader with
     its English-concept call (decision 316(5), ``sam_count_route``).
@@ -8655,6 +8665,9 @@ class SamCountRouteSettings(FrozenConfigModel):
         default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None
     )
     concept_max_calls_per_job: CallLimit = None
+    openai_concept: OpenAISamConceptSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -8678,7 +8691,7 @@ class SamCountRouteSettings(FrozenConfigModel):
     def require_current_concept_provider_id(cls, value: object) -> object:
         if value is None:
             return None
-        return role_provider_id(value, field="count_verification.sam.concept_provider_id")
+        return profile_provider_id(value, field="count_verification.sam.concept_provider_id")
 
     @model_validator(mode="after")
     def validate_concept(self) -> SamCountRouteSettings:
@@ -8689,6 +8702,17 @@ class SamCountRouteSettings(FrozenConfigModel):
                 "count_verification.sam.concept_provider_id and concept_max_calls_per_job belong "
                 "exactly with concept_timeout_seconds (the English-concept call)"
             )
+        if (self.concept_provider_id == PROVIDER_OPENAI) != (self.openai_concept is not None):
+            raise ValueError(
+                "count_verification.sam.openai_concept belongs exactly with concept_provider_id "
+                f"{PROVIDER_OPENAI}"
+            )
+        if self.openai_concept is not None and (
+            not fits_within(self.openai_concept.max_calls_per_job, self.concept_max_calls_per_job)
+            or self.concept_timeout_seconds is None
+            or self.openai_concept.timeout_seconds > self.concept_timeout_seconds
+        ):
+            raise ValueError("openai_concept limits must fit within the SAM concept limits")
         return self
 
     @model_serializer(mode="wrap")
@@ -10691,7 +10715,9 @@ class GenerationAcceptanceSettings(FrozenConfigModel):
 
 # Protocol-bound refusal codes of the mark inventory (decisions 837 Q132, 840).
 MARK_INVENTORY_AUTHORITY_CODE: Final = "source_marks_inventory_authority_required"
-MARK_INVENTORY_CLOUD_CODE: Final = "mark_inventory_cloud_budget_pending"
+MARK_INVENTORY_CLOUD_CODE: Final = "mark_inventory_cloud_grant_required"
+# Protocol-bound: the compare call shows SOURCE and CANDIDATE.
+_MARK_INVENTORY_IMAGES: Final = 2
 _MARK_INVENTORY_ENABLED_KEYS: Final = (
     "provider_id",
     "model_id",
@@ -10707,13 +10733,14 @@ class MarkInventorySettings(FrozenConfigModel):
     """Decision 840: the separate, opt-in VLM capability that attests non-text source marks.
 
     Off (``enabled: false``, every committed profile) it holds nothing else and makes no call.
-    Enabled it names the VLM (``provider_id``; ``local`` with a per-role ``model_id``, decision
-    837), the outer deadline of one call, the calls one job may make (``null`` is no per-role cap
-    but every call is still counted, decision 457), the source-inventory bound and the grant:
-    ``block_only`` may only lower a result; ``attest`` may also attest that the non-text marks are
-    kept, and then the provider must also be in ``verification.attesting_providers`` (537,
-    checked in ``RuntimeSettings``). A cloud provider is refused until the user sets per-role
-    budgets (decision 837 Q132). Every enabled value is required; none has a source default.
+    Enabled it names the VLM (``provider_id`` with a per-role ``model_id``, decision 837), the
+    deadline of one call, the calls one job may make (``null`` is no per-role cap but every call
+    is still counted, decision 457), the source-inventory bound and the grant: ``block_only`` may
+    only lower a result; ``attest`` may also attest that the non-text marks are kept, and then the
+    provider must also be in ``verification.attesting_providers`` (537, checked in
+    ``RuntimeSettings``). A cloud provider (decision 1214) needs the per-role grant of its lane
+    and may only use ``block_only`` pending qualification. Every enabled value is required and
+    has no source default.
     """
 
     enabled: StrictBool
@@ -10736,19 +10763,12 @@ class MarkInventorySettings(FrozenConfigModel):
 
     @field_validator("provider_id", mode="before")
     @classmethod
-    def require_local_provider(cls, value: object) -> object:
+    def require_known_provider(cls, value: object) -> object:
         if value is None:
             return None
-        provider = role_provider_id(
+        return profile_provider_id(
             value, field="correction.source_marks.mark_inventory.provider_id"
         )
-        if provider != PROVIDER_LOCAL:
-            raise ValueError(
-                f"{MARK_INVENTORY_CLOUD_CODE}: correction.source_marks.mark_inventory.provider_id "
-                f"{provider} is a new paid cloud role; it waits for the user's per-role budget "
-                "(decision 837 Q132)"
-            )
-        return provider
 
     @model_validator(mode="after")
     def validate_enabled_keys(self) -> Self:
@@ -12158,7 +12178,7 @@ class ModelMemoryConfirmerSettings(FrozenConfigModel):
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_current_provider_id(cls, value: object) -> str:
-        current = role_provider_id(
+        current = profile_provider_id(
             value, field="generation_pipeline.model_memory_pass.confirmers.provider_id"
         )
         refusal = model_memory_provider_refusal(current)
@@ -14264,9 +14284,49 @@ class RuntimeSettings(FrozenConfigModel):
         self._require_gemini_stage_listed_exactly(
             GEMINI_MODEL_MEMORY_STAGE, used=gemini_used, subject="a model_memory_pass confirmer"
         )
+        openai = self.openai_vlm
+        openai_used = (
+            block is not None
+            and block.mode == "on"
+            and any(item.provider_id == PROVIDER_OPENAI for item in block.confirmers)
+        )
+        if openai_used != (openai is not None and MODEL_MEMORY_STAGE in openai.window.role_limits):
+            raise ValueError("the OpenAI model_memory grant belongs exactly to an OpenAI confirmer")
         if block is None or block.mode != "on":
             return self
         for index, confirmer in enumerate(block.confirmers):
+            if confirmer.provider_id == PROVIDER_OPENAI:
+                backend = bound_backend(self, MODEL_MEMORY_STAGE, member_index=index)
+                if (
+                    openai is None
+                    or backend is None
+                    or backend.provider != PROVIDER_OPENAI
+                    or backend.model_id != confirmer.model_id
+                    or openai.model != confirmer.model_id
+                    or openai.capability.vision is None
+                    or self.policy.allow_cloud is not True
+                    or not openai.require_metadata
+                    or not openai.credential_required
+                    or not openai.base_url.startswith("https://")
+                    or self.loopback_test_security is not None
+                    or not verifier_may_attest(
+                        PROVIDER_OPENAI, self.verification.attesting_providers
+                    )
+                ):
+                    raise ValueError(
+                        "OpenAI model_memory needs a listed vision backend and HTTPS grant"
+                    )
+                if block.max_calls_per_job is not None:
+                    openai_share = block.max_calls_per_job // len(block.confirmers)
+                    if not 0 < openai_share <= openai.window.role_limits[MODEL_MEMORY_STAGE]:
+                        raise ValueError(
+                            "the OpenAI model_memory grant cannot hold its confirmer share"
+                        )
+                if confirmer.timeout_seconds > openai.timeout_seconds:
+                    raise ValueError(
+                        "the OpenAI model_memory deadline exceeds the provider timeout"
+                    )
+                continue
             if confirmer.provider_id == PROVIDER_LOCAL:
                 if self.vlm is None:
                     raise ValueError("a local model_memory_pass confirmer needs the vlm block")
@@ -16306,12 +16366,16 @@ class RuntimeSettings(FrozenConfigModel):
 
         ``enforce`` needs a text reader quorum (the text half) beside the enabled inventory. An
         enabled inventory is the local VLM on its selected connection with its own identity check
-        (decision 837), its deadline fits one candidate window, and ``attest`` additionally needs
-        its provider in ``verification.attesting_providers`` (decision 537): both grants, fail
-        closed.
+        (decision 837) or the one cloud lane that grants the role (decision 1214), its deadline
+        fits one candidate window, and ``attest`` additionally needs its provider in
+        ``verification.attesting_providers`` (decision 537): both grants, fail closed. A lane
+        grants the role exactly when this block uses it, so no paid grant waits unused.
         """
 
         correction = self.correction
+        selected = None if correction is None else correction.source_marks.mark_inventory
+        used = selected.provider_id if selected is not None and selected.enabled else None
+        self._require_mark_inventory_grants(used)
         if correction is None:
             return self
         marks = correction.source_marks
@@ -16326,16 +16390,24 @@ class RuntimeSettings(FrozenConfigModel):
         if not inventory.enabled:
             return self
         subject = "correction.source_marks.mark_inventory"
-        if self.vision is None:
-            raise ValueError(f"{subject} needs the vision profile (its local VLM connection)")
         assert inventory.model_id is not None and inventory.timeout_seconds is not None
         backend = bound_backend(self, "mark_inventory")
-        self._require_local_vlm_identity(
-            subject=subject,
-            model_id=inventory.model_id,
-            timeout_seconds=inventory.timeout_seconds,
-            connection_name="vision" if backend is None else backend.connection or "vision",
-        )
+        if inventory.provider_id == PROVIDER_LOCAL:
+            if self.vision is None:
+                raise ValueError(f"{subject} needs the vision profile (its local VLM connection)")
+            self._require_local_vlm_identity(
+                subject=subject,
+                model_id=inventory.model_id,
+                timeout_seconds=inventory.timeout_seconds,
+                connection_name="vision" if backend is None else backend.connection or "vision",
+            )
+        else:
+            if inventory.authority == "attest":
+                raise ValueError(
+                    f"{subject}.authority attest on {inventory.provider_id} is refused: "
+                    "the cloud mark qualification rule is not decided"
+                )
+            self._require_cloud_mark_inventory(inventory, backend)
         if inventory.timeout_seconds > correction.service.candidate_timeout_seconds:
             raise ValueError(
                 f"{subject}.timeout_seconds cannot exceed "
@@ -16350,6 +16422,113 @@ class RuntimeSettings(FrozenConfigModel):
                 "verification.attesting_providers (decision 537)"
             )
         return self
+
+    def _require_mark_inventory_grants(self, used: str | None) -> None:
+        """Each cloud lane grants ``mark_inventory`` exactly when ``used`` names it."""
+
+        openai, claude = self.openai_vlm, self.claude
+        arm = None if claude is None else claude.escalation.primary_vlm_arm
+        granted = {
+            PROVIDER_OPENAI: openai is not None
+            and MARK_INVENTORY_STAGE in openai.window.role_limits,
+            PROVIDER_CLAUDE: arm is not None and arm.grants(CLAUDE_MARK_INVENTORY_ROLE),
+            PROVIDER_GEMINI: self.gemini_vlm is not None
+            and GEMINI_MARK_INVENTORY_STAGE in self.gemini_vlm.stages,
+        }
+        for provider, present in granted.items():
+            if present != (used == provider):
+                raise ValueError(
+                    f"{MARK_INVENTORY_CLOUD_CODE}: the {provider} grant of mark_inventory belongs "
+                    "exactly to an enabled correction.source_marks.mark_inventory with provider_id "
+                    f"{provider}"
+                )
+
+    def _require_cloud_mark_inventory(
+        self, inventory: MarkInventorySettings, backend: VlmBackendDefinition | None
+    ) -> None:
+        """Decision 1214: the cloud lane of an enabled inventory can carry its calls as stated.
+
+        The lane must be configured and enabled, run the named model, send two pictures and hold
+        the stated calls, deadline and reply size. The profile never states a value that the lane
+        would silently cut, and no lane stands in for another.
+        """
+
+        subject = "correction.source_marks.mark_inventory"
+        provider = inventory.provider_id
+        cap = inventory.max_calls_per_job
+        assert inventory.timeout_seconds is not None and inventory.max_response_bytes is not None
+        if self.policy.allow_cloud is not True:
+            raise ValueError(f"{subject} on {provider} requires policy.allow_cloud")
+        if provider == PROVIDER_OPENAI:
+            openai = self.openai_vlm
+            if (
+                openai is None
+                or openai.capability.vision is None
+                or openai.capability.vision.max_images < _MARK_INVENTORY_IMAGES
+                or not openai.require_metadata
+                or not openai.credential_required
+                or not openai.base_url.startswith("https://")
+                or self.loopback_test_security is not None
+            ):
+                raise ValueError(
+                    f"{subject} on openai needs an openai_vlm with room for two images, "
+                    "require_metadata, a credential and an HTTPS endpoint"
+                )
+            model, deadline = openai.model, openai.timeout_seconds
+            reply_bytes = openai.max_response_bytes
+            limits: tuple[int | None, ...] = (
+                openai.window.role_limits[MARK_INVENTORY_STAGE],
+                openai.window.max_calls_per_job,
+            )
+        elif provider == PROVIDER_CLAUDE:
+            claude = self.claude
+            if (
+                claude is None
+                or not claude.enabled
+                or not claude.escalation.allows(CLAUDE_MARK_INVENTORY_ROLE)
+                or claude.max_images < _MARK_INVENTORY_IMAGES
+            ):
+                raise ValueError(
+                    f"{subject} on claude needs claude.enabled, room for two images and the "
+                    "primary Haiku VLM arm window granting mark_inventory"
+                )
+            if claude.sdk_max_retries != 0:
+                raise ValueError(
+                    f"{subject} on claude books calls in the arm window, which counts calls and "
+                    "not SDK attempts: claude.sdk_max_retries must be 0"
+                )
+            model, deadline = claude.escalation.model_id, claude.request_timeout_seconds
+            reply_bytes = claude.max_response_bytes
+            limits = (
+                claude.escalation.budget.max_calls_per_job,
+                claude.escalation.primary_vlm_arm.max_window_calls,
+            )
+        else:
+            gemini = self._require_gemini_window(
+                GEMINI_MARK_INVENTORY_STAGE,
+                subject=f"{subject} on gemini",
+                images=_MARK_INVENTORY_IMAGES,
+                job_cap=cap,
+            )
+            model, deadline = gemini.model, gemini.timeout_seconds
+            reply_bytes = gemini.max_response_bytes
+            limits = ()
+        # A role without a backend of this provider is refused by name with the role bindings.
+        if inventory.model_id != model or (
+            backend is not None and backend.provider == provider and backend.model_id != model
+        ):
+            raise ValueError(
+                f"{subject}.model_id must be the model of the {provider} lane and of its bound "
+                "backend"
+            )
+        if any(not fits_within(cap, limit) for limit in limits):
+            raise ValueError(
+                f"{subject}.max_calls_per_job exceeds the {provider} limits of mark_inventory"
+            )
+        if inventory.timeout_seconds > deadline:
+            raise ValueError(f"{subject}.timeout_seconds exceeds the {provider} call timeout")
+        if inventory.max_response_bytes > reply_bytes:
+            raise ValueError(f"{subject}.max_response_bytes exceeds the {provider} reply limit")
 
     # Defined after require_configured_qwen_profile so a missing vision profile is
     # reported by its general check first; this one names only count-route gaps.
@@ -16585,6 +16764,39 @@ class RuntimeSettings(FrozenConfigModel):
         self._validate_gemini_count(block)
         return self
 
+    @model_validator(mode="after")
+    def validate_openai_sam_concept_grant(self) -> RuntimeSettings:
+        count = self.count_verification
+        sam = None if count is None else count.sam
+        limits = None if sam is None else sam.openai_concept
+        window = self.openai_vlm
+        granted = window is not None and SAM_CONCEPT_STAGE in window.window.role_limits
+        if granted != (limits is not None):
+            raise ValueError(
+                "the OpenAI sam_concept grant belongs exactly to the OpenAI translator"
+            )
+        if limits is None or window is None:
+            return self
+        backend = bound_backend(self, SAM_CONCEPT_STAGE)
+        if (
+            backend is None
+            or backend.provider != PROVIDER_OPENAI
+            or backend.model_id != window.model
+            or backend.capabilities.image_input
+            or self.policy.allow_cloud is not True
+            or not window.credential_required
+            or not window.base_url.startswith("https://")
+            or self.loopback_test_security is not None
+        ):
+            raise ValueError("OpenAI sam_concept needs its own text backend and HTTPS grant")
+        if (
+            limits.max_calls_per_job > window.window.role_limits[SAM_CONCEPT_STAGE]
+            or limits.max_calls_per_job > window.window.max_calls_per_job
+            or limits.timeout_seconds > window.timeout_seconds
+        ):
+            raise ValueError("OpenAI sam_concept limits exceed the OpenAI grant")
+        return self
+
     def _validate_sam_concept_provider(self, block: CountVerificationSettings) -> None:
         """Decision 555 (1B): the provider of the sam route's English-concept call.
 
@@ -16613,7 +16825,7 @@ class RuntimeSettings(FrozenConfigModel):
                     "count_verification.local_vlm, which is required"
                 )
             return
-        if provider not in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+        if provider not in {PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI}:
             raise ValueError(f"{UNKNOWN_ID_CODE}: count_verification.sam.concept_provider_id")
         if block.use == "attest" and not verifier_may_attest(
             provider, self.verification.attesting_providers
@@ -16626,6 +16838,8 @@ class RuntimeSettings(FrozenConfigModel):
             )
         if self.policy.allow_cloud is not True:
             raise ValueError("a cloud sam concept provider requires policy.allow_cloud")
+        if provider == PROVIDER_OPENAI:
+            return  # The OpenAI-specific validator also rejects an unused grant.
         cap = sam.concept_max_calls_per_job
         if provider == PROVIDER_GEMINI:
             self._require_gemini_window(
@@ -16842,6 +17056,16 @@ class RuntimeSettings(FrozenConfigModel):
         roles: dict[ClaudeCallRole, int] = {}
         if mode == "edit" and edit_verifier:
             roles["verification_primary"] = edit_verifier
+        marks = None if self.correction is None else self.correction.source_marks.mark_inventory
+        if (
+            mode == "edit"
+            and marks is not None
+            and marks.enabled
+            and marks.provider_id == PROVIDER_CLAUDE
+        ):
+            if marks.max_calls_per_job is None:
+                return None, 0
+            roles[CLAUDE_MARK_INVENTORY_ROLE] = marks.max_calls_per_job
         pipeline = self.generation_pipeline
         if mode == "generate" and pipeline is not None and pipeline.enabled:
             n = pipeline.n.upper_bound() if candidates is None else candidates
@@ -19484,7 +19708,7 @@ def _verify_attestation_listings(settings: RuntimeSettings) -> None:
     if count.gemini is not None:
         require(PROVIDER_GEMINI, "a gemini count counter")
     concept = None if count.sam is None else count.sam.concept_provider_id
-    if count.use == "attest" and concept in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:
+    if count.use == "attest" and concept in {PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_OPENAI}:
         require(concept, f"a {concept} sam concept provider under use: attest")
 
 

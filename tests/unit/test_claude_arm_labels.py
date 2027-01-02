@@ -63,6 +63,7 @@ ARM_ROLES = (
     "sam_concept",  # T-VLM-GAPS-1B: the SAM English-concept call shares the arm's label
     "edit_concept_select",  # T64 slice B: the edit planning roles share the arm's label
     "reference_judge",
+    "mark_inventory",  # Decision 1214: the source-mark reader shares the arm's label
 )
 
 

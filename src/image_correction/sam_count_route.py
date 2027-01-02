@@ -389,6 +389,7 @@ def concepts_for(
     verbatim_languages: frozenset[str],
     allow_cloud: bool = False,
     original_prompt_sha256: str | None = None,
+    deadline_monotonic: float | None = None,
 ) -> dict[tuple[str, frozenset[str]], SamConceptRecord]:
     """The concept record of each distinct ``(ENTITY text, claim language set)``.
 
@@ -432,6 +433,7 @@ def concepts_for(
                         job_id=job_id,
                         allow_cloud=allow_cloud,
                         original_prompt_sha256=original_prompt_sha256,
+                        deadline_monotonic=deadline_monotonic,
                     )
                 for key in converted:
                     concept_of(key, client)

@@ -395,7 +395,7 @@ class CloudReferenceJudge:
         try:
             provider = self._provider
             if self.identity.provider_id != PROVIDER_GEMINI:
-                rows = cast("OpenAIVlmProvider | ClaudeVlmProvider", provider).booked_calls(
+                rows = cast("OpenAIVlmProvider | ClaudeVlmProvider", provider).booked_judge_calls(
                     session.request_id
                 )
                 booked = {
@@ -720,7 +720,7 @@ class CloudReferenceJudge:
                 **kwargs,
             )
         finally:
-            row = provider.booked_calls(session.request_id).get(ledger_id)
+            row = provider.booked_judge_calls(session.request_id).get(ledger_id)
             if row is not None:
                 wire_digest, reply_digest = row
                 media = tuple(

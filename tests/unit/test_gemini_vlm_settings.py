@@ -711,6 +711,7 @@ def test_the_stage_vocabulary_is_exactly_the_adopted_stages() -> None:
         "reader",
         "edit_concept_select",
         "generation_verifier",
+        "mark_inventory",
     )
     settings = build()
     assert settings.stage_limit("concept_select") == 20

@@ -1,8 +1,41 @@
 # Merge into a correction runtime profile (decision 840). A labelled example, not a default:
 # every committed profile keeps mark_inventory disabled. It gates edits on text marks (OCR
 # readers) and non-text marks (the local VLM inventory); configure the OCR service and the
-# local VLM separately. It makes no cloud or paid call (cloud providers wait for per-role
-# budgets, decision 837 Q132).
+# local VLM separately. It makes no cloud or paid call.
+#
+# Decision 1214: OpenAI, Claude or Gemini can run the inventory instead. Merge exactly one of the
+# three blocks below over this overlay. Each is paid: it also needs the lane's own window, a newly
+# pinned job manifest that lists the edit job with this role, and the user's go. The backend named
+# in vlm_role_backends must be that lane's vision backend. Cloud uses block_only until the
+# qualification rule is decided. A transfer requiring a change to displayed dimensions is refused.
+#
+# openai-marks-begin
+# correction: {source_marks: {mark_inventory: {provider_id: openai, model_id: gpt-6-luna,
+#   timeout_seconds: 30.0, authority: block_only}}}
+# vlm_role_backends: {mark_inventory: openai_vision}
+# openai_vlm: {window: {role_limits: {mark_inventory: 4}}}
+# openai-marks-end
+# The OpenAI grant is SOURCE then {runtime: candidate}; raise window.max_calls_per_job by 4 calls.
+#
+# claude-marks-begin
+# correction: {source_marks: {mark_inventory: {provider_id: claude, model_id: claude-haiku-5-5,
+#   timeout_seconds: 30.0, authority: block_only}}}
+# vlm_role_backends: {mark_inventory: claude_vision}
+# claude:
+#   escalation: {primary_vlm_arm: {granted_roles: [merged_vlm_primary, mark_inventory]}}
+#   role_inference:
+#     mark_inventory: {thinking_mode: adaptive, thinking_budget_tokens: null,
+#       thinking_display: omitted, effort: null}
+# claude-marks-end
+# granted_roles replaces the whole list, so keep the arm's other roles in it.
+#
+# gemini-marks-begin
+# correction: {source_marks: {mark_inventory: {provider_id: gemini,
+#   model_id: gemini-3.1-flash-lite, timeout_seconds: 30.0, authority: block_only}}}
+# vlm_role_backends: {mark_inventory: gemini_vision}
+# gemini_vlm: {stages: [mark_inventory], stage_limits: {mark_inventory: 50}}
+# gemini-marks-end
+# stages replaces the whole list, so keep the window's other stages in it.
 correction:
   source_marks:
     mode: enforce

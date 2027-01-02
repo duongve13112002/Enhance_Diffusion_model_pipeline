@@ -553,6 +553,7 @@ class SamCountRouteReader:
             verbatim_languages=self._verbatim_languages,
             allow_cloud=allow_cloud,
             original_prompt_sha256=original_prompt_sha256,
+            deadline_monotonic=deadline_monotonic,
         )
 
         def counts(image: ImagePayload, role: str, phrases: list[str]) -> dict[str, SamImageCount]:

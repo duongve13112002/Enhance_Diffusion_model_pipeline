@@ -55,6 +55,7 @@ from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
     # ``mark_inventory`` imports this module (``box_scopes``); its names load lazily here.
+    from image_correction.cloud_mark_judge import MarkJobScope
     from image_correction.mark_inventory import (
         MarkInventoryCapability,
         MarkJudge,
@@ -860,6 +861,8 @@ class ShadowSource:
     # Decision 840: the non-text inventory of the same source bytes (an enabled inventory only).
     marks: Future[MarkSourceReading] | None = None
     source: ImagePayload | None = None
+    # The job's own end, which also bounds the report-only compare of ``shadow``.
+    deadline_monotonic: float | None = None
 
 
 _TEXT_TO_MARK = {
@@ -953,7 +956,12 @@ class TextMarkShadow:
                 inventory.inventory, job_id, image, deadline_monotonic=deadline_monotonic
             )
 
-        return replace(source, marks=owner.submit(run), source=image)
+        return replace(
+            source,
+            marks=owner.submit(run),
+            source=image,
+            deadline_monotonic=deadline_monotonic,
+        )
 
     def observe(
         self,
@@ -1008,6 +1016,9 @@ class TextMarkShadow:
             # Report-only (decision 840): the non-text half is measured, never gating here.
             try:
                 reading = await asyncio.wrap_future(source.marks)
+                end = time.monotonic() + capability.timeout_seconds
+                if source.deadline_monotonic is not None:
+                    end = min(end, source.deadline_monotonic)
                 non_text = await asyncio.to_thread(
                     capability.judge_candidate,
                     job_id,
@@ -1015,7 +1026,7 @@ class TextMarkShadow:
                     source=source.source,
                     mask_png=source.mask,
                     candidate=candidate,
-                    deadline_monotonic=time.monotonic() + capability.timeout_seconds,
+                    deadline_monotonic=end,
                 )
             except asyncio.CancelledError:
                 self._log(job_id, inventory, reads, source_sha256, candidate_sha256)
@@ -1138,6 +1149,8 @@ class TextMarkShadow:
             if text_inventory is None
             else text_inventory.inventory_sha256,
             non_text_inventory_sha256=non_text.inventory_sha256,
+            non_text_cloud_job_sha256=non_text.cloud_job_sha256,
+            non_text_compare_sha256=non_text.compare_sha256,
             non_text_calls=non_text.calls,
         )
         _LOGGER.info(
@@ -1199,6 +1212,14 @@ class TextMarkShadow:
                             "non_text_advisory_count": non_text.advisory,
                             "non_text_inventory_sha256": non_text.inventory_sha256,
                             "non_text_calls": non_text.calls,
+                            **(
+                                {
+                                    "non_text_cloud_job_sha256": non_text.cloud_job_sha256,
+                                    "non_text_compare_sha256": non_text.compare_sha256,
+                                }
+                                if non_text.cloud_job_sha256 is not None
+                                else {}
+                            ),
                         }
                     ),
                 },
@@ -1208,12 +1229,16 @@ class TextMarkShadow:
 
 
 def text_shadow_from_settings(
-    resolved: ResolvedRuntimeSettings, *, mark_judge: MarkJudge | None = None
+    resolved: ResolvedRuntimeSettings,
+    *,
+    mark_judge: MarkJudge | None = None,
+    mark_scope: Callable[[], MarkJobScope] | None = None,
 ) -> TextMarkShadow | None:
     """The route's source-mark evidence: ``None`` under ``off``; report-only or gating else.
 
     ``mark_judge`` replaces the configured local VLM of an enabled inventory only in labelled
-    tests.
+    tests. ``mark_scope`` states the job a cloud inventory may be paid for. It is asked only when
+    the profile names a cloud provider; without it that inventory makes no call.
     """
 
     from image_correction.mark_inventory import mark_inventory_from_settings
@@ -1227,6 +1252,6 @@ def text_shadow_from_settings(
     return TextMarkShadow(
         candidate_text_from_settings(resolved),
         bound,
-        inventory=mark_inventory_from_settings(resolved, judge=mark_judge),
+        inventory=mark_inventory_from_settings(resolved, judge=mark_judge, scope=mark_scope),
         enforce=marks.mode == "enforce",
     )

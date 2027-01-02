@@ -14,6 +14,7 @@ import pytest
 from image_correction.claude_settings import (
     CLAUDE_CALL_ROLES,
     CLAUDE_EDIT_PLANNING_ROLES,
+    CLAUDE_MARK_INVENTORY_ROLE,
     ClaudeCallRole,
     ClaudeSettings,
 )
@@ -22,6 +23,7 @@ from tests.unit.claude_fixtures import (
     DUMMY_KEY,
     FakeClient,
     client,
+    every_role_row,
     message,
     profile,
     request,
@@ -34,10 +36,9 @@ EVIDENCE = "runs/claude-provider/evidence"
 def table(**rows: dict[str, Any]) -> dict[str, Any]:
     """The profile's ``role_inference`` with the given rows' fields changed."""
 
-    value = profile()["role_inference"]
+    value = every_role_row()
     for role, fields in rows.items():
-        row = value[role] if value[role] is not None else value["concept_select_primary"]
-        value[role] = {**row, **fields}
+        value[role] = {**value[role], **fields}
     return value
 
 
@@ -86,13 +87,27 @@ def test_an_unknown_role_has_no_row() -> None:
 
 
 @pytest.mark.parametrize(
-    "role", [role for role in CLAUDE_CALL_ROLES if role not in CLAUDE_EDIT_PLANNING_ROLES]
+    "role",
+    [
+        role
+        for role in CLAUDE_CALL_ROLES
+        if role not in (*CLAUDE_EDIT_PLANNING_ROLES, CLAUDE_MARK_INVENTORY_ROLE)
+    ],
 )
 def test_a_missing_role_row_is_refused(role: str) -> None:
     raw = profile()
     del raw["role_inference"][role]
     with pytest.raises(ValueError, match="declare every setting"):
         ClaudeSettings.model_validate(raw)
+
+
+def test_a_role_without_a_row_has_no_default_and_leaves_the_profile_bytes_alone() -> None:
+    # The grant of a role without its row is refused (``test_cloud_mark_inventory``).
+    table = settings().role_inference
+    assert CLAUDE_MARK_INVENTORY_ROLE not in table.declared_roles
+    assert CLAUDE_MARK_INVENTORY_ROLE not in table.model_dump()
+    with pytest.raises(ValueError, match="no row for mark_inventory"):
+        table.for_role(CLAUDE_MARK_INVENTORY_ROLE)
 
 
 @pytest.mark.parametrize("key", ["role_inference", "thinking_evidence"])

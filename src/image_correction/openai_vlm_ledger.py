@@ -21,8 +21,8 @@ from .call_limits import CALL_LIMIT_STORAGE_BOUND
 from .openai_vlm_media import EDIT_LEAD_LABELS
 from .openai_vlm_settings import (
     COUNT_STAGE,
-    GUARDED_DISPATCH_ROLES,
     IDENTITY_STAGE,
+    OWNED_HANDOFF_ROLES,
     STAGE,
     AttemptIdentity,
     CallAdmission,
@@ -314,13 +314,14 @@ class OpenAILedger:
             raise LedgerError()
         count = self._store.admitted(db, arm.authorizing_decision)
         self._store.check_witness(arm, count, self._instance)
-        role_markers = ",".join("?" for _ in GUARDED_DISPATCH_ROLES)
-        cancelled = db.execute(
-            "SELECT COUNT(*) FROM openai_calls c JOIN openai_attempts a ON a.call_id=c.call_id "
-            "WHERE c.authorizing_decision=? AND a.state='cancelled' "
-            f"AND a.role IN ({role_markers}) AND a.charged='0'",
-            (arm.authorizing_decision, *GUARDED_DISPATCH_ROLES),
-        ).fetchone()[0]
+        released = db.execute(
+            "SELECT a.role, COUNT(*) FROM openai_calls c "
+            "JOIN openai_attempts a ON a.call_id=c.call_id "
+            "WHERE c.authorizing_decision=? AND a.state='cancelled' AND a.charged='0' "
+            "GROUP BY a.role",
+            (arm.authorizing_decision,),
+        ).fetchall()
+        cancelled = sum(total for role, total in released if role in OWNED_HANDOFF_ROLES)
         if (
             count != self._store.used(db, arm.authorizing_decision) + cancelled
             or count != db.execute("SELECT COUNT(*) FROM openai_attempts").fetchone()[0]
@@ -421,6 +422,39 @@ class OpenAILedger:
                 )
             }
 
+    def booked_calls_under(self, job_prefix: str) -> int:
+        """Non-released attempts for this stage across a qualification job family."""
+        with self._transaction() as db:
+            return int(
+                db.execute(
+                    "SELECT COUNT(*) FROM openai_attempts WHERE variant=? AND role=? AND mode=? "
+                    "AND substr(job, 1, length(?))=? AND state<>'cancelled'",
+                    (self.variant, self.stage.role, self.stage.mode, job_prefix, job_prefix),
+                ).fetchone()[0]
+            )
+
+    def reply_held(
+        self, *, job: str, original: str, logical: str, call_id: str, reply_sha256: str
+    ) -> bool:
+        """Check a caller-rebuilt logical identity against the settled provider reply."""
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT 1 FROM openai_attempts WHERE variant=? AND role=? AND mode=? AND job=? "
+                "AND original_sha256=? AND logical_id=? AND call_id=? AND reply_sha256=? "
+                "AND state='settled'",
+                (
+                    self.variant,
+                    self.stage.role,
+                    self.stage.mode,
+                    job,
+                    original,
+                    logical,
+                    call_id,
+                    reply_sha256,
+                ),
+            ).fetchone()
+        return row is not None
+
     def seal(self, admission: CallAdmission) -> CallAdmission:
         """Seal ordered receipts assembled at the trusted producer boundary."""
         return admission.model_copy(update={"runtime_proof": self._proof(admission)})
@@ -485,7 +519,7 @@ class OpenAILedger:
             or role not in self.settings.window.role_limits
             or (
                 dispatch_current is not None
-                and role not in (COUNT_STAGE, IDENTITY_STAGE, *GUARDED_DISPATCH_ROLES)
+                and role not in {COUNT_STAGE, IDENTITY_STAGE, *OWNED_HANDOFF_ROLES}
             )
             or not self.authorize(admission, job)
             or not job
@@ -597,7 +631,7 @@ class OpenAILedger:
             if dispatch is not None:
                 dispatch.require_active()
             if (
-                role in GUARDED_DISPATCH_ROLES
+                role in OWNED_HANDOFF_ROLES
                 and dispatch_current is not None
                 and not dispatch_current()
             ):
@@ -607,13 +641,13 @@ class OpenAILedger:
             )
         return owner
 
-    def cancel_unsent_source(self, owner: str) -> None:
-        """Release a guarded call when its owner never handed the request to HTTP transport.
+    def cancel_unsent(self, owner: str) -> None:
+        """Release capacity when its owner never handed the request to HTTP transport.
 
-        The cancelled row remains an admission witnessed on disk.
+        The row and its id remain as an admission witnessed on disk.
         """
 
-        if self.stage.role not in GUARDED_DISPATCH_ROLES or not owner:
+        if self.stage.role not in OWNED_HANDOFF_ROLES or not owner:
             raise LedgerError()
         with self._transaction() as db:
             updated = db.execute(

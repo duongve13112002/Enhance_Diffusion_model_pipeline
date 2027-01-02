@@ -431,6 +431,7 @@ IMPLEMENTATION_FILES = (
     "masking.py",
     "model_artifacts.py",
     "model_memory_pass.py",
+    "model_memory_stage.py",
     "object_fit.py",
     "observation_audit.py",
     "observation_verify.py",
@@ -455,6 +456,7 @@ IMPLEMENTATION_FILES = (
     "text_check.py",
     "candidate_text.py",
     "mark_inventory.py",
+    "cloud_mark_judge.py",
     "source_mark_evidence.py",
     "text_expectations.py",
     # Shared Claude admission and its prepared OCR image dependency.

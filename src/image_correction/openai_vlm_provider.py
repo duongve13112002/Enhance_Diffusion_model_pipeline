@@ -52,12 +52,13 @@ from .openai_vlm_settings import (
     ATTESTING_ROLES,
     COUNT_STAGE,
     EDIT_PLANNING_ROLES,
-    GUARDED_DISPATCH_ROLES,
     IDENTITY_STAGE,
+    MARK_INVENTORY_STAGE,
     MERGED_STAGE,
+    OWNED_HANDOFF_ROLES,
     ROLE_CONTRACTS,
     SDK_VERSION,
-    SOURCE_COUNT_STAGE,
+    SOURCE_ONLY_ROLES,
     STAGE,
     AttemptIdentity,
     CallAdmission,
@@ -601,7 +602,7 @@ class OpenAIVlmProvider:
     def timeout_seconds(self) -> float:
         return self._settings.timeout_seconds
 
-    def booked_calls(self, job_id: str) -> Mapping[str, tuple[str, str | None]]:
+    def booked_judge_calls(self, job_id: str) -> Mapping[str, tuple[str, str | None]]:
         return self._ledger.booked_judge_calls(job_id)
 
     def bind_judge_transfers(self, job_id: str, images: tuple[ProviderImage, ...]) -> JobIdentity:
@@ -687,10 +688,11 @@ class OpenAIVlmProvider:
     ) -> JobIdentity:
         """Trusted producer seam. Never take ownership metadata from a model or request.
 
-        ``source_only`` narrows an audit call to the first granted picture, its SOURCE.
+        ``source_only`` narrows an audit or mark inventory call to the first granted picture,
+        its SOURCE.
         """
-        if source_only and self.stage.role != "audit":
-            raise ProviderSetupError("only an OpenAI audit can narrow its transfers")
+        if source_only and self.stage.role not in SOURCE_ONLY_ROLES:
+            raise ProviderSetupError("this OpenAI role cannot narrow its transfers")
         admission = self._original.get()
         self._original.set(None)
         self._generated_source.set(None)
@@ -749,9 +751,14 @@ class OpenAIVlmProvider:
             elif owner is not None:
                 raise ProviderSetupError("foreign OpenAI transfer")
             receipts.append(receipt)
-        if pending and admission.runtime_proof is not None:
+        # A grant with a runtime slot authorizes only a sealed call, also one that shows SOURCE
+        # alone and leaves that slot out.
+        sealed = bool(pending) or any(
+            isinstance(item, RuntimeSlot) for item in grant.receipts(admission.role)
+        )
+        if sealed and admission.runtime_proof is not None:
             raise ProviderSetupError("OpenAI runtime transfers require fresh admission")
-        if pending:
+        if sealed:
             admission = admission.model_copy(
                 update={
                     "source_receipts": tuple(receipts),
@@ -776,6 +783,23 @@ class OpenAIVlmProvider:
             return await run_non_abandonable_thread(self._ledger.reservations, job_id)
         except Exception:
             return None
+
+    def booked_calls(self, job_prefix: str) -> int:
+        return self._ledger.booked_calls_under(job_prefix)
+
+    def window_remaining(self) -> int:
+        return self._ledger.capacity().remaining_calls
+
+    def reply_held(
+        self, *, job_id: str, original_sha256: str, keyword_id: str, call_id: str, reply_sha256: str
+    ) -> bool:
+        return self._ledger.reply_held(
+            job=job_id,
+            original=original_sha256,
+            logical=escalation_call_id(self._prefix, job_id, keyword_id),
+            call_id=call_id,
+            reply_sha256=reply_sha256,
+        )
 
     async def admits_one_attempt(self, job_id: str, original_sha256: str) -> bool:
         try:
@@ -914,14 +938,12 @@ class OpenAIVlmProvider:
         edit_references: LiveEditReferenceMedia | None = None,
         is_active: Callable[[], bool] | None = None,
         dispatch_is_active: Callable[[], bool] | None = None,
-        call_timer: asyncio.Timeout | None = None,
-        work_seconds: float | None = None,
+        handoff_timer: asyncio.Timeout | None = None,
     ) -> tuple[str, bytes, str]:
         settings = self._settings
         dispatched = False
         attempt_sent = False
-        source_count = identity.admission.role == SOURCE_COUNT_STAGE
-        guarded_role = identity.admission.role in GUARDED_DISPATCH_ROLES
+        owns_handoff = identity.admission.role in OWNED_HANDOFF_ROLES
         owner = ""
         request_sha256 = ""
         chat = settings.wire_api == "chat_completions"
@@ -979,10 +1001,8 @@ class OpenAIVlmProvider:
                 identity,
             )
             try:
-                if source is None and identity.admission.role in (
-                    COUNT_STAGE,
-                    IDENTITY_STAGE,
-                    *GUARDED_DISPATCH_ROLES,
+                if source is None and (
+                    owns_handoff or identity.admission.role in (COUNT_STAGE, IDENTITY_STAGE)
                 ):
                     cancelled = Event()
 
@@ -1002,10 +1022,7 @@ class OpenAIVlmProvider:
 
                     def dispatch_cancelled() -> bool:
                         return cancelled.is_set() or (
-                            (
-                                edit_references is not None
-                                or identity.admission.role == SOURCE_COUNT_STAGE
-                            )
+                            (edit_references is not None or owns_handoff)
                             and dispatch_is_active is not None
                             and not dispatch_is_active()
                         )
@@ -1023,7 +1040,7 @@ class OpenAIVlmProvider:
                         guarded = partial(
                             guarded, source_guard=_guard_source(source.owner, dispatch)
                         )
-                        if source_count:
+                        if owns_handoff:
                             guarded = partial(
                                 guarded, dispatch_current=lambda: not dispatch_cancelled()
                             )
@@ -1062,8 +1079,9 @@ class OpenAIVlmProvider:
                 {"index": i, "receipt": receipt, "role": identity.admission.role, **record}
                 for i, (receipt, record) in enumerate(zip(transferred, transfers, strict=True))
             )
+            loop = asyncio.get_running_loop()
             if (
-                asyncio.get_running_loop().time() >= identity.deadline
+                loop.time() >= identity.deadline
                 or (is_active is not None and not is_active())
                 or (
                     edit_references is not None
@@ -1072,10 +1090,8 @@ class OpenAIVlmProvider:
                 )
             ):
                 raise TimeoutError()
-            if call_timer is not None and work_seconds is not None:
-                call_timer.reschedule(
-                    min(identity.deadline, asyncio.get_running_loop().time() + work_seconds)
-                )
+            if handoff_timer is not None:
+                handoff_timer.reschedule(min(identity.deadline, loop.time() + timeout))
             request.stream = wire_stream
             seen.image_transfers = image_transfers
             seen.sent_pictures = sent_pictures
@@ -1140,8 +1156,8 @@ class OpenAIVlmProvider:
                     raise exc.__cause__ from None
                 raise
             finally:
-                if guarded_role and owner and not attempt_sent:
-                    await run_non_abandonable_thread(self._ledger.cancel_unsent_source, owner)
+                if owns_handoff and owner and not attempt_sent:
+                    await run_non_abandonable_thread(self._ledger.cancel_unsent, owner)
 
     async def complete(
         self,
@@ -1158,6 +1174,7 @@ class OpenAIVlmProvider:
         is_active: Callable[[], bool] | None = None,
         dispatch_is_active: Callable[[], bool] | None = None,
         edit_references: LiveEditReferenceMedia | None = None,
+        handoff_timeout_seconds: float | None = None,
     ) -> ProviderReply:
         """One admitted call with its retries.
 
@@ -1166,6 +1183,8 @@ class OpenAIVlmProvider:
         refused reply as evidence of its own attempt.
         ``dispatch_is_active`` reads only thread-safe local ownership state under the
         ledger lock. ``is_active`` remains the full pre-HTTP and retry guard.
+        When specified, ``handoff_timeout_seconds`` limits the call from HTTP handoff.
+        The job deadline still guards preparation, debit, dispatch and acceptance.
         """
         seen.text = seen.code = None
         seen.sent = False
@@ -1193,7 +1212,8 @@ class OpenAIVlmProvider:
         original = admitted.original_sha256
         settings = self._settings
         edit_planning = admitted.role in EDIT_PLANNING_ROLES
-        work_seconds = None
+        # The allowance that starts at the HTTP handoff; without one the call timer starts here.
+        call_seconds = handoff_timeout_seconds
         if edit_planning:
 
             def current() -> bool:
@@ -1202,11 +1222,10 @@ class OpenAIVlmProvider:
                 )
 
             is_active = dispatch_is_active = current
-            work_seconds = min(
-                settings.timeout_seconds,
+            call_seconds = (
                 settings.timeout_seconds
                 if request.call_timeout_seconds is None
-                else request.call_timeout_seconds,
+                else request.call_timeout_seconds
             )
         needs_edit_references = self.stage.role == "edit_verifier" and (
             len(admitted.source_receipts) > len(EDIT_LEAD_LABELS)
@@ -1246,6 +1265,10 @@ class OpenAIVlmProvider:
             body, output, contract = prepared
         except Exception:
             raise ProviderSetupError("OpenAI stage request refused") from None
+        if admitted.role == MARK_INVENTORY_STAGE:
+            from .mark_inventory import require_unscaled_mark_transfers
+
+            require_unscaled_mark_transfers(contract.transfers)
         if is_active is not None and not is_active():
             raise ProviderSetupError("OpenAI stage inactive")
         followup = contract.followup_prompt_sha256
@@ -1300,7 +1323,7 @@ class OpenAIVlmProvider:
             )
             now = asyncio.get_running_loop().time()
             remaining = deadline - now
-            if not edit_planning:
+            if call_seconds is None:
                 remaining = min(settings.timeout_seconds, remaining)
             if remaining <= 0 or (is_active is not None and not is_active()):
                 raise PlannerProviderError(
@@ -1319,7 +1342,9 @@ class OpenAIVlmProvider:
                         role_cap,
                         seen,
                         key,
-                        min(settings.timeout_seconds, remaining),
+                        remaining
+                        if call_seconds is None
+                        else min(settings.timeout_seconds, call_seconds),
                         AttemptIdentity(
                             admission=admitted,
                             logical_id=request.call_id,
@@ -1334,8 +1359,7 @@ class OpenAIVlmProvider:
                         edit_references=edit_references,
                         is_active=is_active,
                         dispatch_is_active=dispatch_is_active,
-                        call_timer=timer if edit_planning else None,
-                        work_seconds=work_seconds,
+                        handoff_timer=None if call_seconds is None else timer,
                     )
             except (TransferNotCurrentError, EditReferenceStoreBusyError):
                 raise
@@ -1425,7 +1449,10 @@ class OpenAIVlmProvider:
         except Exception:
             seen.code = "content_blocks_invalid"
             raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE) from None
-        if is_active is not None and not is_active():
+        call_end = timer.when() if handoff_timeout_seconds is not None else None
+        if (is_active is not None and not is_active()) or (
+            call_end is not None and asyncio.get_running_loop().time() >= call_end
+        ):
             raise PlannerProviderError(
                 PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=seen.sent
             )
@@ -1449,7 +1476,7 @@ def openai_provider_from_settings(resolved: Any, build: ProviderBuild) -> OpenAI
     except ValueError:
         raise ProviderSetupError("OpenAI stage unavailable") from None
     role = registered.role
-    backend = bound_backend(settings, role)
+    backend = bound_backend(settings, role, member_index=build.backend_member_index)
     if (
         block is None
         or type(build.backend_role) is not str

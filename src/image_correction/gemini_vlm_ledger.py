@@ -40,7 +40,6 @@ from image_correction.call_limits import (
 from image_correction.claude_usd_budget import UsdRefusal, UsdSpend, UsdStatus
 from image_correction.gemini_vlm_manifest import GeminiJobManifest
 from image_correction.gemini_vlm_settings import (
-    GEMINI_COUNT_STAGE,
     GEMINI_VLM_STAGES,
     GeminiVlmError,
     GeminiVlmSettings,
@@ -972,12 +971,8 @@ class GeminiVlmCallLedger:
                 if row[0] != state or row[1] != raw:
                     raise GeminiVlmLedgerError()
                 return
-            # Only a newly created SOURCE reservation is owned by this unsent dispatch.
-            release_mark = (
-                unsent_after_mark
-                and reservation.created
-                and reservation.stage == GEMINI_COUNT_STAGE
-            )
+            # Only the creator owns a reservation's unsent dispatch.
+            release_mark = unsent_after_mark and reservation.created
             if (
                 row[0] not in {"reserved", "dispatch_started"}
                 or (row[0] == "dispatch_started" and state == "cancelled" and not release_mark)

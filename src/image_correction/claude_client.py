@@ -51,7 +51,7 @@ from image_correction.claude_schema import (
 from image_correction.claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_ESCALATION_TRIGGERS,
-    CLAUDE_GUARDED_DISPATCH_ROLES,
+    CLAUDE_MARK_INVENTORY_ROLE,
     CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
     CLAUDE_NAMED_PRIMARY_TRIGGER,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
@@ -1394,7 +1394,8 @@ class ClaudeStageClient:
 
         Escalation counting: any HTTP 200 succeeds (per-job and per-day caps), a non-200
         status is an API error (error stop only), and a call with no status line at all
-        (timeout or connection failure) is ``no_response`` and counts toward nothing.
+        (timeout or connection failure) uses ``no_response`` except for mark inventory. A mark
+        call that may have been sent remains ``ambiguous`` and consumes its role cap.
         """
 
         if exact_evaluation_candidate and (
@@ -1514,6 +1515,10 @@ class ClaudeStageClient:
         )
         if remaining <= 0:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False)
+        if request.role == CLAUDE_MARK_INVENTORY_ROLE:
+            from image_correction.mark_inventory import require_unscaled_mark_transfers
+
+            require_unscaled_mark_transfers(cast(list[dict[str, object]], receipt["images"]))
         # Named evaluation routes prove durable admission before loading the credential.
         client, credential = (
             (None, "")
@@ -1522,9 +1527,7 @@ class ClaudeStageClient:
         )
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
-        guarded_dispatch = (
-            request.role in CLAUDE_GUARDED_DISPATCH_ROLES and dispatch_is_active is not None
-        )
+        guarded_handoff = dispatch_is_active is not None
         thinking: _ThinkingSummary | None = None
         bad_request_diagnostic: dict[str, str] | None = None
         reply_diagnostic: dict[str, str] = {}
@@ -1596,7 +1599,7 @@ class ClaudeStageClient:
                 client, credential = await self._open_client(
                     kwargs, remaining, role=request.role, named_edit=named_edit_binding is not None
                 )
-            if not guarded_dispatch:
+            if not guarded_handoff:
                 state = "ambiguous"
             try:
                 await self._ledger.adispatch(reservation, dispatch_is_active)
@@ -1633,10 +1636,18 @@ class ClaudeStageClient:
                         redactions.append(schema_block[len(_REPLY_SCHEMA_LABEL) :])
                     client.bind_diagnostic_redactions(*redactions)
                 create_message = client.messages.create
-                if guarded_dispatch:
+                if guarded_handoff:
                     if deadline is not None:
                         remaining = min(remaining, deadline - asyncio.get_running_loop().time())
-                    if remaining <= 0 or (is_active is not None and not is_active()):
+                    if (
+                        remaining <= 0
+                        or (is_active is not None and not is_active())
+                        or (
+                            dispatch_is_active is not None
+                            and dispatch_is_active is not is_active
+                            and not dispatch_is_active()
+                        )
+                    ):
                         raise TimeoutError
                 if request.call_timeout_seconds is not None:
                     remaining = min(remaining, request.call_timeout_seconds)
@@ -1675,8 +1686,11 @@ class ClaudeStageClient:
                 # SDK 1.12.1 raises APITimeoutError/APIConnectionError only when send()
                 # failed before a response (_base_client.py:2053-2062). The flags below
                 # still promote a call whose status line did arrive.
-                no_response = escalation is not None and isinstance(
-                    error, (TimeoutError, anthropic.APIConnectionError)
+                # A possibly sent mark call keeps its role and USD reservation.
+                no_response = (
+                    escalation is not None
+                    and request.role != CLAUDE_MARK_INVENTORY_ROLE
+                    and isinstance(error, (TimeoutError, anthropic.APIConnectionError))
                 )
                 if isinstance(error, (TimeoutError, anthropic.APITimeoutError)):
                     if no_response:
@@ -1851,7 +1865,7 @@ class ClaudeStageClient:
                     ):
                         reservation = reserve_task.result()
                     if reservation is not None:
-                        if guarded_dispatch and state == "cancelled":
+                        if guarded_handoff and state == "cancelled":
                             await self._ledger.asettle(
                                 reservation, state, receipt, unsent_after_mark=True
                             )

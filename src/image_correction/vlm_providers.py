@@ -359,7 +359,7 @@ class ClaudeVlmProvider:
         except Exception:
             return None
 
-    def booked_calls(self, job_id: str) -> Mapping[str, tuple[str, str | None]]:
+    def booked_judge_calls(self, job_id: str) -> Mapping[str, tuple[str, str | None]]:
         return self._controller.ledger.edit_judge_calls(job_id)
 
     @asynccontextmanager
@@ -636,6 +636,7 @@ class ProviderBuild:
     gemini_stage: str | None = None
     backend_role: str | None = None
     stage_identity: StageBinding | None = None
+    backend_member_index: int | None = None
 
 
 ProviderFactory = Callable[[Any, ProviderBuild], VlmProvider]

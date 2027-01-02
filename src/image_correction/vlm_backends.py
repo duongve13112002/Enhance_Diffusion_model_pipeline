@@ -374,6 +374,9 @@ class RoleReading:
     shared: bool = True
     # A generation-only verifier can declare its own policy in the named window.
     attesting_providers: tuple[str, ...] | None = None
+    # False: this use can only lower a result (a ``block_only`` mark inventory), so its provider
+    # needs no listing in ``verification.attesting_providers`` (decision 537).
+    attests: bool = True
 
     @property
     def min_structured(self) -> str:
@@ -434,7 +437,7 @@ CLAUDE_ROLE_GRANTS: Final[Mapping[str, str | None]] = {
     "image_reader": "reader",
     "model_text_reader": "reader",
     DESCRIBE_ROLE: "reader",
-    "mark_inventory": None,
+    "mark_inventory": "mark_inventory",
     "sam_concept": "sam_concept",
     "model_memory": "model_memory_confirm",
 }
@@ -457,7 +460,7 @@ GEMINI_ROLE_STAGES: Final[Mapping[str, str | None]] = {
     "image_reader": "reader",
     "model_text_reader": "reader",
     DESCRIBE_ROLE: None,
-    "mark_inventory": None,
+    "mark_inventory": "mark_inventory",
     "sam_concept": "sam_concept",
     "model_memory": "model_memory",
 }
@@ -592,6 +595,8 @@ def _has_grant(
 
 def _attest_ok(reading: RoleReading, backend: VlmBackendDefinition, facts: FamilyFacts) -> bool:
     role = reading.role
+    if not reading.attests:
+        return True
     if role in VERIFIER_ROLES or (
         role in OTHER_ATTESTING_ROLES and backend.provider != PROVIDER_LOCAL
     ):
@@ -1348,7 +1353,10 @@ def role_readings(settings: Any) -> dict[str, RoleReading]:
     marks = settings.correction.source_marks.mark_inventory if edits else None
     if marks is not None and marks.enabled:
         found["mark_inventory"] = RoleReading(
-            "mark_inventory", (_verifier_member(settings, "mark_inventory", marks),), 2
+            "mark_inventory",
+            (_verifier_member(settings, "mark_inventory", marks),),
+            2,
+            attests=marks.authority == "attest",
         )
     return found
 
@@ -1387,6 +1395,7 @@ def family_facts(settings: Any) -> FamilyFacts:
             "concept_select_primary",
             "model_memory_confirm",
             "sam_concept",
+            "mark_inventory",
             "prompt_enhancement_primary",
             "merged_vlm_primary",
             *CLAUDE_EDIT_PLANNING_ROLES,

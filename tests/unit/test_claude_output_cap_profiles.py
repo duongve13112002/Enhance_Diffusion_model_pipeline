@@ -16,6 +16,7 @@ import yaml
 from image_correction.claude_settings import (
     CLAUDE_CALL_ROLES,
     CLAUDE_EDIT_PLANNING_ROLES,
+    CLAUDE_MARK_INVENTORY_ROLE,
     ClaudeUsdBudget,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall, attempt_worst_case, price_for
@@ -69,8 +70,10 @@ def test_a_full_profile_names_every_role_row_explicitly() -> None:
         if name.startswith("configs/overlays/"):
             continue  # overlays are partial; the merged profile is validated where they are used
         # One row per call role (decision 540); the set follows the settings model, so a role
-        # added there (sam_concept, reader) fails here until the profile names its row.
-        assert set(block["role_inference"]) == set(CLAUDE_CALL_ROLES), name
+        # added there (sam_concept, reader) fails here until the profile names its row. The
+        # mark_inventory row comes with its grant, which no committed profile has (1214).
+        expected = set(CLAUDE_CALL_ROLES) - {CLAUDE_MARK_INVENTORY_ROLE}
+        assert set(block["role_inference"]) == expected, name
         for role, row in block["role_inference"].items():
             if role in CLAUDE_EDIT_PLANNING_ROLES and row is None:
                 # Decision 1214: an explicit null states that this edit role is off.

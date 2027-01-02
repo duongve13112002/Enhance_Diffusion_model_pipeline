@@ -63,8 +63,11 @@ REFERENCE_STAGE: Final = "reference_verifier"
 IDENTITY_STAGE: Final = "identity_judge"
 COUNT_STAGE: Final = "count"
 SOURCE_COUNT_STAGE: Final = "count_source"
+SAM_CONCEPT_STAGE: Final = "sam_concept"
+MODEL_MEMORY_STAGE: Final = "model_memory"
 GENERATION_COUNT_STAGE: Final = "generation_count"
-# Safety-bound: these OpenAI verdicts require proof of which request produced them.
+MARK_INVENTORY_STAGE: Final = "mark_inventory"
+# Safety-bound: these OpenAI roles require proof of which request produced the reply.
 ATTESTING_ROLES: Final = frozenset(
     {
         REFERENCE_STAGE,
@@ -73,6 +76,9 @@ ATTESTING_ROLES: Final = frozenset(
         "generation_verifier",
         COUNT_STAGE,
         GENERATION_COUNT_STAGE,
+        SAM_CONCEPT_STAGE,
+        MODEL_MEMORY_STAGE,
+        MARK_INVENTORY_STAGE,
     }
 )
 SDK_VERSION: Final = "3.13.0"  # Artifact-bound to requirements.txt.
@@ -110,12 +116,29 @@ Role = Literal[
     "identity_judge",
     "count",
     "count_source",
+    "sam_concept",
+    "model_memory",
     "store_description",
     "generation_count",
+    "mark_inventory",
 ]
 EDIT_PLANNING_ROLES: Final[tuple[Role, ...]] = ("edit_concept_select", "reference_judge")
-GUARDED_DISPATCH_ROLES: Final[tuple[Role, ...]] = (SOURCE_COUNT_STAGE, *EDIT_PLANNING_ROLES)
 Mode = Literal["generate", "edit"]
+
+# These adapters own a reservation from guarded admission until the HTTP handoff.
+OWNED_HANDOFF_ROLES: Final[frozenset[Role]] = frozenset(
+    {
+        SOURCE_COUNT_STAGE,
+        SAM_CONCEPT_STAGE,
+        MODEL_MEMORY_STAGE,
+        MARK_INVENTORY_STAGE,
+        *EDIT_PLANNING_ROLES,
+    }
+)
+
+
+# Protocol-bound: roles with a call that shows only the first granted picture, its SOURCE.
+SOURCE_ONLY_ROLES: Final[frozenset[Role]] = frozenset({"audit", MARK_INVENTORY_STAGE})
 
 
 class StageIdentity(_Profile):
@@ -185,11 +208,19 @@ ROLE_CONTRACTS: Final[dict[Role, RoleContract]] = {
     COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=2, maximum_images=2),
     # SOURCE alone: the independent reading of a relative count, never an attestation.
     SOURCE_COUNT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=1, maximum_images=1),
+    SAM_CONCEPT_STAGE: RoleContract(modes=frozenset({"edit"}), minimum_images=0, maximum_images=0),
+    MODEL_MEMORY_STAGE: RoleContract(
+        modes=frozenset({"generate"}), minimum_images=1, maximum_images=1
+    ),
     DESCRIBE_ROLE: RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=None
     ),
     GENERATION_COUNT_STAGE: RoleContract(
         modes=frozenset({"generate"}), minimum_images=1, maximum_images=1
+    ),
+    # The inventory call shows SOURCE alone, the compare call SOURCE and then CANDIDATE.
+    MARK_INVENTORY_STAGE: RoleContract(
+        modes=frozenset({"edit"}), minimum_images=1, maximum_images=2
     ),
 }
 
@@ -396,6 +427,18 @@ def _source_count_codec(settings: Any) -> RoleCodec:
     return SourceCountCodec()
 
 
+def _sam_concept_codec(settings: Any) -> RoleCodec:
+    from .concept_provider_clients import SamConceptCodec
+
+    return SamConceptCodec()
+
+
+def _model_memory_codec(settings: Any) -> RoleCodec:
+    from .model_memory_stage import OpenAIModelMemoryCodec
+
+    return OpenAIModelMemoryCodec()
+
+
 class _StoreDescriptionCodec:
     @property
     def schemas(self) -> tuple[dict[str, Any], ...]:
@@ -432,6 +475,12 @@ def _generation_count_codec(settings: Any) -> RoleCodec:
     return VisualVerifierCodec(settings, GENERATION_COUNT_STAGE)
 
 
+def _mark_inventory_codec(settings: Any) -> RoleCodec:
+    from .cloud_mark_judge import MarkInventoryCodec
+
+    return MarkInventoryCodec(settings)
+
+
 REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
     {
         STAGE: Registration(STAGE, SelectionCodec),
@@ -453,10 +502,15 @@ REGISTRY: Final[Mapping[Role, Registration]] = MappingProxyType(
         REFERENCE_STAGE: Registration(REFERENCE_STAGE, _reference_codec),
         COUNT_STAGE: Registration(COUNT_STAGE, _count_codec, dynamic_schema=True),
         SOURCE_COUNT_STAGE: Registration(SOURCE_COUNT_STAGE, _source_count_codec),
+        SAM_CONCEPT_STAGE: Registration(SAM_CONCEPT_STAGE, _sam_concept_codec),
+        MODEL_MEMORY_STAGE: Registration(MODEL_MEMORY_STAGE, _model_memory_codec),
         IDENTITY_STAGE: Registration(IDENTITY_STAGE, _identity_codec),
         DESCRIBE_ROLE: Registration(DESCRIBE_ROLE, _store_description_codec),
         GENERATION_COUNT_STAGE: Registration(
             GENERATION_COUNT_STAGE, _generation_count_codec, dynamic_schema=True
+        ),
+        MARK_INVENTORY_STAGE: Registration(
+            MARK_INVENTORY_STAGE, _mark_inventory_codec, dynamic_schema=True
         ),
     }
 )
@@ -623,6 +677,14 @@ class JobGrant(JobKey):
                     left == right == source for left, right in pairwise(receipts)
                 ):
                     raise ValueError("OpenAI reference_judge SOURCE must lead each nonempty group")
+            if role == MODEL_MEMORY_STAGE and self.receipts(role) != (
+                RuntimeSlot(runtime="candidate"),
+            ):
+                raise ValueError("OpenAI model_memory needs its generated candidate slot")
+            if role == MARK_INVENTORY_STAGE and self.receipts(role)[1:] != (
+                RuntimeSlot(runtime="candidate"),
+            ):
+                raise ValueError("OpenAI mark_inventory needs SOURCE and then its candidate slot")
             if role == IDENTITY_STAGE:
                 if self.receipts(role) != (
                     RuntimeSlot(runtime="candidate"),
@@ -647,9 +709,13 @@ class JobGrant(JobKey):
                     if slot.runtime == "reference":
                         raise ValueError("runtime references belong to the reference verifier")
                     if slot.runtime == "candidate" and not (
-                        (role in ("generation_verifier", GENERATION_COUNT_STAGE) and index == 0)
+                        (
+                            role
+                            in ("generation_verifier", GENERATION_COUNT_STAGE, MODEL_MEMORY_STAGE)
+                            and index == 0
+                        )
                         or (role == "edit_verifier" and index == 1)
-                        or (role == COUNT_STAGE and index == 1)
+                        or (role in (COUNT_STAGE, MARK_INVENTORY_STAGE) and index == 1)
                     ):
                         raise ValueError("invalid runtime candidate role or position")
             if count < spec.minimum_images:
@@ -699,8 +765,9 @@ class JobGrant(JobKey):
             slots = self.call_slots(
                 REFERENCE_STAGE, len(admission.source_receipts), candidate=False
             )
-        elif admission.role == "audit" and len(admission.source_receipts) == 1:
-            # A placement call shows SOURCE alone. The role adapter binds which stage may do so.
+        elif admission.role in SOURCE_ONLY_ROLES and len(admission.source_receipts) == 1:
+            # A placement or a mark inventory call shows SOURCE alone. The role adapter binds
+            # which stage may do so.
             slots = slots[:1]
         return (
             (self.mode, self.original_sha256) == (admission.mode, admission.original_sha256)

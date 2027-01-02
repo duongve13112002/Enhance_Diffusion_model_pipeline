@@ -128,7 +128,12 @@ from image_correction.observation_verify import (
     SOURCE_COUNT_VERIFY_REVISION,
     EditRevision,
 )
-from image_correction.openai_vlm_settings import COUNT_STAGE, SDK_VERSION, CountTrialGrant
+from image_correction.openai_vlm_settings import (
+    COUNT_STAGE,
+    SAM_CONCEPT_STAGE,
+    SDK_VERSION,
+    CountTrialGrant,
+)
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.preservation_calibration import clopper_pearson_upper
 from image_correction.requirement_ledger import LANGUAGE_TAG_PATTERN
@@ -1905,6 +1910,20 @@ def cloud_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
 
     sam = None if settings.count_verification is None else settings.count_verification.sam
     provider = None if sam is None else sam.concept_provider_id
+    if provider == PROVIDER_OPENAI and (openai := settings.openai_vlm) is not None:
+        return {
+            "provider_id": provider,
+            "model_id": openai.model,
+            "runtime_revision": SDK_VERSION,
+            "label": {"role": SAM_CONCEPT_STAGE},
+            "client": {
+                "base_url": openai.base_url,
+                "wire_api": openai.wire_api,
+                "reasoning_effort": openai.reasoning_effort,
+                "max_output_tokens": openai.max_output_tokens,
+                "max_response_bytes": openai.max_response_bytes,
+            },
+        }
     claude = settings.claude
     if provider == PROVIDER_CLAUDE and claude is not None:
         return {

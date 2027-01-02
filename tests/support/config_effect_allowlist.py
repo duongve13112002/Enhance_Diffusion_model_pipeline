@@ -762,6 +762,17 @@ def _mapping(
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
     *_mapping(
+        "concept_provider_clients.py",
+        "cloud_concept_client_factory",
+        "The factory reads the nested SAM role block, sets the shared call counter and passes "
+        "its cap and timeout to the OpenAI translator for each provider dispatch.",
+        (
+            "config.SamCountRouteSettings.openai_concept",
+            "config.OpenAISamConceptSettings.max_calls_per_job",
+            "config.OpenAISamConceptSettings.timeout_seconds",
+        ),
+    ),
+    *_mapping(
         "generation_registry.py",
         "GenerationPipelineSettings.resolve_count",
         "Generation admission calls the config subclass, which delegates count parsing and "
@@ -900,6 +911,8 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
                 "reader",
                 # Decision 755: read by ClaudeStageClient.prepare for the primary rewrite request.
                 "prompt_enhancement_primary",
+                # Decision 1214: read by ClaudeStageClient.prepare for the source-mark request.
+                "mark_inventory",
             )
         ),
     ),

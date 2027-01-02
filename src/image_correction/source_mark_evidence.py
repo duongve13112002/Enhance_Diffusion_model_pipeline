@@ -12,6 +12,7 @@ the permitted change lost or altered) is ``failed``; everything else is ``unveri
 
 from __future__ import annotations
 
+import hashlib
 from enum import StrEnum
 from typing import Literal, Self
 
@@ -32,6 +33,10 @@ class SourceMarkOutcome(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
     UNVERIFIED = "unverified"
+
+
+def source_mark_job_sha256(job_id: str) -> str:
+    return hashlib.sha256(job_id.encode("utf-8")).hexdigest()
 
 
 def combine_outcomes(first: SourceMarkOutcome, second: SourceMarkOutcome) -> SourceMarkOutcome:
@@ -59,12 +64,27 @@ class SourceMarkRecord(VerificationModel):
     in_scope_changed: StrictInt = Field(ge=0)
     text_inventory_sha256: Sha256Digest | None = None
     non_text_inventory_sha256: Sha256Digest | None = None
+    non_text_cloud_job_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    non_text_compare_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     non_text_calls: StrictInt = Field(ge=0)
 
     @model_validator(mode="after")
     def outcome_is_the_joint_of_the_halves(self) -> Self:
         if self.outcome is not combine_outcomes(self.text_outcome, self.non_text_outcome):
             raise ValueError("a source-mark outcome is the joint of its text and non-text halves")
+        if (
+            self.non_text_cloud_job_sha256 is not None
+            and self.non_text_outcome is SourceMarkOutcome.PASSED
+        ):
+            raise ValueError("cloud mark evidence cannot attest")
+        if self.non_text_compare_sha256 is not None and (
+            self.non_text_cloud_job_sha256 is None or self.non_text_inventory_sha256 is None
+        ):
+            raise ValueError("a cloud mark comparison needs its job and inventory binding")
         return self
 
     @property
@@ -78,3 +98,6 @@ class SourceMarkGateInput(VerificationModel):
     """Present exactly under ``source_marks.mode: enforce``; ``record`` absent is unverified."""
 
     record: SourceMarkRecord | None = None
+    cloud_job_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )

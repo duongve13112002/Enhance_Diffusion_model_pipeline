@@ -2,6 +2,8 @@
 
 A separate, opt-in VLM capability with its own grant and per-job call cap. Two calls per edit:
 
+The provider is a profile choice: the local VLM here, or a cloud lane in ``cloud_mark_judge``.
+
 1. *inventory*: the configured VLM lists the non-text marks (logo, border, sticker, QR code, ...)
    of the exact editor source bytes with a box in source pixels and an explicit ``complete``
    flag. A mark's kind is free text from the model and is never matched against any word list
@@ -17,7 +19,8 @@ the per-job cap and the deadline; and the grant is ``attest``. A mark wholly out
 change that comes back ``changed`` or ``missing`` is ``failed`` under either grant. Every other
 path is ``unverified``. A mark inside or overlapping the permitted change that did not come back
 ``unchanged`` is counted (``advisory``), never a block (R-262 rule 1). An empty, complete
-inventory attests "no non-text mark" only under ``attest`` (PM Q5).
+inventory attests "no non-text mark" only under local ``attest`` (PM Q5).
+The cloud lanes use ``block_only`` pending qualification.
 
 The templates are code-owned (their digests are recorded); model text fed back into the compare
 payload travels only as JSON data.
@@ -34,15 +37,17 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol
+from uuid import uuid4
 
 from image_correction.candidate_text import Box, MarkScope, box_scopes
 from image_correction.concept_provider_clients import JobCallCounter
 from image_correction.editor_contracts import ImagePayload
 from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.qwen_client import InlineImageAttachment
-from image_correction.source_mark_evidence import SourceMarkOutcome
+from image_correction.source_mark_evidence import SourceMarkOutcome, source_mark_job_sha256
 
 if TYPE_CHECKING:
+    from image_correction.cloud_mark_judge import MarkJobScope
     from image_correction.config import ResolvedRuntimeSettings
     from image_correction.qwen_client import QwenClient
 
@@ -81,6 +86,9 @@ MARK_COMPARE_TEMPLATE_SHA256: Final = hashlib.sha256(
 ).hexdigest()
 # Protocol-bound: the owned raw-response stage name of both calls.
 MARK_INVENTORY_STAGE: Final = "mark_inventory"
+# Protocol-bound: the pictures of each call, in the order its prompt names them.
+INVENTORY_LABELS: Final = ("SOURCE",)
+COMPARE_LABELS: Final = ("SOURCE", "CANDIDATE")
 # Parser-bound: the longest kind description a reply may carry (characters).
 MAX_KIND_CHARACTERS: Final = 64
 # Protocol-bound closed codes of the non-text half.
@@ -93,6 +101,8 @@ CODE_OVER_BOUND: Final = "mark_inventory_over_bound"
 CODE_FRAME: Final = "mark_frame_unverified"
 CODE_SCOPE: Final = "mark_scope_unverified"
 CODE_SOURCE_MISBOUND: Final = "mark_source_binding_mismatch"
+CODE_JOB_MISBOUND: Final = "mark_job_binding_mismatch"
+CODE_GENERATED_SOURCE_PROOF: Final = "mark_generated_source_proof_missing"
 CODE_COMPARE_INVALID: Final = "mark_compare_reply_invalid"
 CODE_UNREADABLE: Final = "mark_compare_unreadable"
 CODE_CHANGED: Final = "mark_changed_outside_scope"
@@ -128,6 +138,53 @@ class MarkJudge(Protocol):
     ) -> tuple[str, str]: ...
 
 
+class CloudMarkCallError(RuntimeError):
+    """A cloud mark call that gave no reading. ``sent`` says whether a request went out."""
+
+    def __init__(
+        self, *, sent: bool, expired: bool = False, invalid: bool = False, reason: str | None = None
+    ) -> None:
+        super().__init__("the cloud mark inventory call gave no reading")
+        self.sent = sent
+        self.expired = expired
+        self.invalid = invalid
+        self.reason = reason
+
+
+def require_unscaled_mark_transfers(transfers: Sequence[Mapping[str, object]]) -> None:
+    """Check the fitted transfer records before a mark provider reads its credential."""
+
+    if any(record.get("transfer_scaled") is not False for record in transfers):
+        raise CloudMarkCallError(sent=False, reason=CODE_FRAME)
+
+
+class CloudMarkJudge:
+    """One call on the cloud lane the profile names (``cloud_mark_judge``).
+
+    Unlike a local judge it takes the job deadline and the call timeout apart, so the call
+    timeout starts when the prepared call is handed to the provider. ``pictures`` are the digests
+    the request binds, in the order SOURCE, CANDIDATE.
+    """
+
+    job_id: str | None = None
+
+    def ask(
+        self,
+        *,
+        job_id: str,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        pictures: tuple[str, ...],
+        request_sha256: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float,
+        deadline_monotonic: float,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> tuple[str, str]:
+        raise NotImplementedError
+
+
 @dataclass(frozen=True, slots=True, order=True)
 class NonTextMark:
     kind: str
@@ -145,6 +202,8 @@ class MarkSourceReading:
     marks: tuple[NonTextMark, ...] = ()
     reply_sha256: str | None = None
     calls: int = 0
+    job_id: str | None = None
+    request_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +213,8 @@ class NonTextVerdict:
     advisory: int
     inventory_sha256: str | None
     calls: int
+    cloud_job_sha256: str | None = None
+    compare_sha256: str | None = None
 
 
 def _canonical(value: object) -> bytes:
@@ -166,13 +227,16 @@ def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value)).hexdigest()
 
 
-def inventory_request_sha256(*, source_sha256: str, size: tuple[int, int], max_marks: int) -> str:
+def inventory_request_sha256(
+    *, source_sha256: str, size: tuple[int, int], max_marks: int, call_scope: str | None = None
+) -> str:
     return _digest(
         {
             "max_marks": max_marks,
             "size": list(size),
             "source_sha256": source_sha256,
             "template_sha256": MARK_INVENTORY_TEMPLATE_SHA256,
+            **({"call_scope": call_scope} if call_scope is not None else {}),
         }
     )
 
@@ -188,12 +252,21 @@ def inventory_sha256(reading: MarkSourceReading, mask_sha256: str | None) -> str
             "size": list(reading.size),
             "source_sha256": reading.source_sha256,
             "status": reading.status,
+            **(
+                {"job_id": reading.job_id, "request_sha256": reading.request_sha256}
+                if reading.job_id is not None
+                else {}
+            ),
         }
     )
 
 
 def compare_request_sha256(
-    *, source_sha256: str, candidate_sha256: str, inventory_digest: str
+    *,
+    source_sha256: str,
+    candidate_sha256: str,
+    inventory_digest: str,
+    call_scope: str | None = None,
 ) -> str:
     return _digest(
         {
@@ -201,6 +274,7 @@ def compare_request_sha256(
             "inventory_sha256": inventory_digest,
             "source_sha256": source_sha256,
             "template_sha256": MARK_COMPARE_TEMPLATE_SHA256,
+            **({"call_scope": call_scope} if call_scope is not None else {}),
         }
     )
 
@@ -398,7 +472,7 @@ class MarkInventoryCapability:
     max_marks: int
     timeout_seconds: float
     max_response_bytes: int
-    judge: MarkJudge
+    judge: MarkJudge | CloudMarkJudge
     counter: JobCallCounter
     monotonic: Callable[[], float] = time.monotonic
 
@@ -411,7 +485,7 @@ class MarkInventoryCapability:
             raise ValueError("mark inventory timeout is invalid")
         if type(self.max_response_bytes) is not int or self.max_response_bytes < 1:
             raise ValueError("mark inventory max_response_bytes is invalid")
-        if not callable(self.judge):
+        if not isinstance(self.judge, CloudMarkJudge) and not callable(self.judge):
             raise TypeError("mark inventory judge must be callable")
 
     def _call_deadline(self, deadline_monotonic: float | None) -> float | None:
@@ -431,12 +505,39 @@ class MarkInventoryCapability:
         system_text: str,
         user_text: str,
         images: tuple[InlineImageAttachment, ...],
+        pictures: tuple[str, ...],
         request_sha256: str,
         response_schema: Mapping[str, Any],
         deadline_monotonic: float | None,
     ) -> tuple[str | None, str | None, int]:
         """``(content, failure_code, calls)``: one admitted call, never a retry or repair."""
 
+        if isinstance(self.judge, CloudMarkJudge):
+            if not job_id or job_id != self.judge.job_id:
+                return None, CODE_JOB_MISBOUND, 0
+            # A paid call needs the job's own end; the call timeout starts at its handoff.
+            if deadline_monotonic is None or self.monotonic() >= deadline_monotonic:
+                return None, CODE_DEADLINE, 0
+            if not self.counter.reserve(job_id):
+                return None, CODE_CALL_CAP, 0
+            try:
+                content, _ = self.judge.ask(
+                    job_id=job_id,
+                    system_text=system_text,
+                    user_text=user_text,
+                    images=images,
+                    pictures=pictures,
+                    request_sha256=request_sha256,
+                    response_schema=response_schema,
+                    timeout_seconds=self.timeout_seconds,
+                    deadline_monotonic=deadline_monotonic,
+                    monotonic=self.monotonic,
+                )
+            except CloudMarkCallError as error:
+                invalid = CODE_REPLY_INVALID if step == "inventory" else CODE_COMPARE_INVALID
+                code = CODE_DEADLINE if error.expired else CODE_CALL_FAILED
+                return None, error.reason or (invalid if error.invalid else code), int(error.sent)
+            return content, None, 1
         deadline = self._call_deadline(deadline_monotonic)
         if deadline is None:
             return None, CODE_DEADLINE, 0
@@ -466,33 +567,57 @@ class MarkInventoryCapability:
 
         source_sha256 = source.descriptor.sha256
         size = (source.descriptor.size.width, source.descriptor.size.height)
+        cloud = isinstance(self.judge, CloudMarkJudge)
+        call_scope = _digest([job_id, uuid4().hex]) if cloud else None
         request_sha256 = inventory_request_sha256(
-            source_sha256=source_sha256, size=size, max_marks=self.max_marks
+            source_sha256=source_sha256, size=size, max_marks=self.max_marks, call_scope=call_scope
         )
+
+        def reading(
+            status: Literal["complete", "empty", "incomplete", "truncated", "failed"],
+            reason: str,
+            marks: tuple[NonTextMark, ...] = (),
+            reply_sha256: str | None = None,
+            calls: int = 0,
+        ) -> MarkSourceReading:
+            return MarkSourceReading(
+                source_sha256,
+                size,
+                status,
+                reason,
+                marks,
+                reply_sha256,
+                calls,
+                job_id=job_id if cloud else None,
+                request_sha256=request_sha256 if cloud else None,
+            )
+
         user_text = _canonical(
             {
                 "image": "SOURCE",
                 "width": size[0],
                 "height": size[1],
                 "request_sha256": request_sha256,
+                **({"call_scope": call_scope} if call_scope is not None else {}),
             }
         ).decode("utf-8")
         try:
             images = (_attachment("SOURCE", source),)
         except Exception:
-            return MarkSourceReading(source_sha256, size, "failed", CODE_FRAME)
+            return reading("failed", CODE_FRAME)
         content, failure, calls = self._ask(
             job_id,
             step="inventory",
             system_text=_INVENTORY_SYSTEM,
             user_text=user_text,
             images=images,
+            pictures=(source_sha256,),
             request_sha256=request_sha256,
             response_schema=inventory_response_schema(request_sha256, self.max_marks),
             deadline_monotonic=deadline_monotonic,
         )
         if failure is not None:
-            return MarkSourceReading(source_sha256, size, "failed", failure, calls=calls)
+            return reading("failed", failure, calls=calls)
         reply_sha256 = hashlib.sha256(str(content).encode("utf-8", "surrogatepass")).hexdigest()
         parsed = parse_inventory_reply(
             content,
@@ -502,20 +627,14 @@ class MarkInventoryCapability:
             max_bytes=self.max_response_bytes,
         )
         if parsed is None:
-            return MarkSourceReading(
-                source_sha256, size, "failed", CODE_REPLY_INVALID, (), reply_sha256, calls
-            )
+            return reading("failed", CODE_REPLY_INVALID, (), reply_sha256, calls)
         complete, marks = parsed
         if len(marks) > self.max_marks:
-            return MarkSourceReading(
-                source_sha256, size, "truncated", CODE_OVER_BOUND, (), reply_sha256, calls
-            )
+            return reading("truncated", CODE_OVER_BOUND, (), reply_sha256, calls)
         if not complete:
-            return MarkSourceReading(
-                source_sha256, size, "incomplete", CODE_INCOMPLETE, marks, reply_sha256, calls
-            )
+            return reading("incomplete", CODE_INCOMPLETE, marks, reply_sha256, calls)
         status: Literal["complete", "empty"] = "complete" if marks else "empty"
-        return MarkSourceReading(source_sha256, size, status, status, marks, reply_sha256, calls)
+        return reading(status, status, marks, reply_sha256, calls)
 
     def judge_candidate(
         self,
@@ -529,20 +648,35 @@ class MarkInventoryCapability:
     ) -> NonTextVerdict:
         """The non-text half for ``candidate``: at most one compare call (fail closed)."""
 
+        unverified = SourceMarkOutcome.UNVERIFIED
+        judge = self.judge
+        cloud = isinstance(judge, CloudMarkJudge)
+        if (
+            (
+                isinstance(judge, CloudMarkJudge)
+                and (reading.job_id != job_id or job_id != judge.job_id)
+            )
+            or (not cloud and reading.job_id is not None)
+            or (cloud and reading.status in {"empty", "complete"} and not reading.request_sha256)
+        ):
+            return NonTextVerdict(unverified, CODE_JOB_MISBOUND, 0, None, 0)
         mask_sha256 = None if mask_png is None else hashlib.sha256(mask_png).hexdigest()
         digest = inventory_sha256(reading, mask_sha256)
         calls = reading.calls
+        cloud_job_sha256 = source_mark_job_sha256(job_id) if cloud else None
+        compare_sha256: str | None = None
 
         def verdict(
             outcome: SourceMarkOutcome, reason: str, advisory: int = 0, extra: int = 0
         ) -> NonTextVerdict:
-            return NonTextVerdict(outcome, reason, advisory, digest, calls + extra)
+            return NonTextVerdict(
+                outcome, reason, advisory, digest, calls + extra, cloud_job_sha256, compare_sha256
+            )
 
-        unverified = SourceMarkOutcome.UNVERIFIED
         if reading.source_sha256 != source.descriptor.sha256:
             return verdict(unverified, CODE_SOURCE_MISBOUND)
         if reading.status == "empty":
-            if self.authority == "attest":
+            if self.authority == "attest" and not cloud:
                 return verdict(SourceMarkOutcome.PASSED, CODE_EMPTY_ATTESTED)
             return verdict(unverified, CODE_NOT_ATTESTED)
         if reading.status != "complete":
@@ -562,6 +696,7 @@ class MarkInventoryCapability:
             source_sha256=reading.source_sha256,
             candidate_sha256=candidate.descriptor.sha256,
             inventory_digest=digest,
+            call_scope=_digest([job_id, uuid4().hex]) if cloud else None,
         )
         user_text = _canonical(
             {
@@ -584,6 +719,7 @@ class MarkInventoryCapability:
             system_text=_COMPARE_SYSTEM,
             user_text=user_text,
             images=images,
+            pictures=(reading.source_sha256, candidate.descriptor.sha256),
             request_sha256=request_sha256,
             response_schema=compare_response_schema(request_sha256, count),
             deadline_monotonic=deadline_monotonic,
@@ -595,6 +731,14 @@ class MarkInventoryCapability:
         )
         if states is None:
             return verdict(unverified, CODE_COMPARE_INVALID, extra=spent)
+        if cloud:
+            compare_sha256 = _digest(
+                {
+                    "inventory_sha256": digest,
+                    "compare_request_sha256": request_sha256,
+                    "compare_reply_sha256": hashlib.sha256(str(content).encode()).hexdigest(),
+                }
+            )
         return self._decide(states, scopes, verdict, spent)
 
     def _decide(
@@ -616,7 +760,7 @@ class MarkInventoryCapability:
             return verdict(SourceMarkOutcome.FAILED, CODE_CHANGED, advisory, spent)
         if unreadable:
             return verdict(SourceMarkOutcome.UNVERIFIED, CODE_UNREADABLE, advisory, spent)
-        if self.authority != "attest":
+        if self.authority != "attest" or isinstance(self.judge, CloudMarkJudge):
             return verdict(SourceMarkOutcome.UNVERIFIED, CODE_NOT_ATTESTED, advisory, spent)
         return verdict(SourceMarkOutcome.PASSED, CODE_MATCHED, advisory, spent)
 
@@ -713,13 +857,41 @@ def local_mark_judge(
     return judge
 
 
+class _NoJobScope(CloudMarkJudge):
+    """A cloud inventory outside a job that stated its consent: it refuses every call."""
+
+    def ask(self, **_: Any) -> tuple[str, str]:
+        raise CloudMarkCallError(sent=False)
+
+
+def _configured_judge(
+    resolved: ResolvedRuntimeSettings,
+    provider_id: str | None,
+    scope: Callable[[], MarkJobScope] | None,
+) -> MarkJudge | CloudMarkJudge:
+    """The judge of the one provider the profile names; no lane stands in for another."""
+
+    from image_correction.vlm_provider_ids import PROVIDER_LOCAL
+
+    if provider_id == PROVIDER_LOCAL:
+        return local_mark_judge(resolved)
+    if scope is None:
+        return _NoJobScope()
+    from image_correction.cloud_mark_judge import cloud_mark_judge
+
+    return cloud_mark_judge(resolved, str(provider_id), scope())
+
+
 def mark_inventory_from_settings(
-    resolved: ResolvedRuntimeSettings, *, judge: MarkJudge | None = None
+    resolved: ResolvedRuntimeSettings,
+    *,
+    judge: MarkJudge | None = None,
+    scope: Callable[[], MarkJobScope] | None = None,
 ) -> MarkInventoryCapability | None:
     """The configured capability, or None when ``mark_inventory`` is disabled (no call ever).
 
     Inert until a job asks: no client is built or started here. ``judge`` replaces the local VLM
-    only in labelled tests.
+    only in labelled tests. ``scope`` states the job a cloud provider may be paid for.
     """
 
     correction = resolved.settings.correction
@@ -733,6 +905,8 @@ def mark_inventory_from_settings(
         max_marks=inventory.max_marks,
         timeout_seconds=float(inventory.timeout_seconds),
         max_response_bytes=inventory.max_response_bytes,
-        judge=judge if judge is not None else local_mark_judge(resolved),
+        judge=judge
+        if judge is not None
+        else _configured_judge(resolved, inventory.provider_id, scope),
         counter=JobCallCounter(inventory.max_calls_per_job),
     )

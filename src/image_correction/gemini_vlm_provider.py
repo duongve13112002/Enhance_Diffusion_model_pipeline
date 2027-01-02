@@ -70,6 +70,7 @@ from image_correction.gemini_vlm_manifest import GeminiJobManifest, load_gemini_
 from image_correction.gemini_vlm_settings import (
     GEMINI_COUNT_STAGE,
     GEMINI_EDIT_VERIFIER_STAGE,
+    GEMINI_MARK_INVENTORY_STAGE,
     GEMINI_VLM_RUNTIME_REVISION,
     GEMINI_VLM_SDK_VERSION,
     GEMINI_VLM_STAGE_MODE_SETS,
@@ -635,13 +636,17 @@ class GeminiVlmProvider:
         seen.image_transfers = ()
         seen.sent_pictures = ()
         seen.sent = False
-        guarded_count = self._stage == GEMINI_COUNT_STAGE and is_active is not None
+        guarded_handoff = is_active is not None
         binding = _JOB_BINDING.get()
         if binding is None:
             # No admission of this job reached this task: nothing is read, reserved or sent.
             raise ProviderSetupError(f"{JOB_NOT_ADMITTED}: the job was not admitted")
         job_mode, original_sha256 = binding
         prepared = await self._prepare(request)
+        if self._stage == GEMINI_MARK_INVENTORY_STAGE:
+            from image_correction.mark_inventory import require_unscaled_mark_transfers
+
+            require_unscaled_mark_transfers(tuple(image.transfer for image in prepared.images))
         remaining = min(settings.timeout_seconds, deadline - asyncio.get_running_loop().time())
         if remaining <= 0:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
@@ -712,7 +717,7 @@ class GeminiVlmProvider:
             reservation = await self._reserved(reserve_task)
             if reservation.created:
                 settle_as = "cancelled"  # reserved, nothing sent yet
-            elif guarded_count:
+            elif guarded_handoff:
                 raise PlannerProviderError(
                     PlannerAttemptOutcome.PROVIDER_FAILURE, request_sent=False
                 )
@@ -725,7 +730,7 @@ class GeminiVlmProvider:
             except GeminiVlmLedgerError:
                 # A row that is not ours to send (already dispatched, or settled): no second call.
                 raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
-            if not guarded_count:
+            if not guarded_handoff:
                 settle_as = "ambiguous"
             remaining = min(remaining, deadline - asyncio.get_running_loop().time())
             if remaining <= 0:
@@ -742,7 +747,7 @@ class GeminiVlmProvider:
                     )
                     config = self._config(request, prepared, remaining)
                     generate_content = client.aio.models.generate_content
-                    if (guarded_count and asyncio.get_running_loop().time() >= deadline) or (
+                    if (guarded_handoff and asyncio.get_running_loop().time() >= deadline) or (
                         is_active is not None and not is_active()
                     ):
                         raise TimeoutError  # Mapped below like any other expired call.
@@ -756,14 +761,19 @@ class GeminiVlmProvider:
             except Exception as error:
                 failure = _transport_failure(error)
                 receipt["failure_code"] = failure
-                if not guarded_count or seen.sent:
+                if not guarded_handoff or seen.sent:
                     settle_as = FAILURE_CLASSES[failure].state
                 raise _provider_error(failure) from None
             settle_as = "succeeded"  # a response arrived: it is billed whatever it holds
             return self._read_reply(response, validate, seen, receipt, api_key)
         finally:
             ledger_failed = await self._settle_and_close(
-                reservation, reserve_task, settle_as, receipt, client, guarded_count=guarded_count
+                reservation,
+                reserve_task,
+                settle_as,
+                receipt,
+                client,
+                guarded_handoff=guarded_handoff,
             )
             if ledger_failed and sys.exc_info()[0] is None:
                 # The settlement could not be written: the row stays counted at its worst case.
@@ -793,7 +803,7 @@ class GeminiVlmProvider:
         receipt: dict[str, object],
         client: _GeminiClient,
         *,
-        guarded_count: bool,
+        guarded_handoff: bool,
     ) -> bool:
         """Settle and close in an owned task (a cancel cannot abandon either); ``True`` when the
         ledger could not record the settlement."""
@@ -822,7 +832,7 @@ class GeminiVlmProvider:
                     settle_state = settle_as
                 if owned is not None and settle_state is not None:
                     try:
-                        if guarded_count and settle_state == "cancelled":
+                        if guarded_handoff and settle_state == "cancelled":
                             await run_non_abandonable_thread(
                                 self._ledger.settle,
                                 owned,

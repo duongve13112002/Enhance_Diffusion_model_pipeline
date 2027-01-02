@@ -24,7 +24,6 @@ from image_correction.claude_client import (
 )
 from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.claude_settings import (
-    CLAUDE_CALL_ROLES,
     CLAUDE_PROVIDER_ID,
     CLAUDE_ROLES,
     CLAUDE_RUNTIME_REVISION,
@@ -156,7 +155,8 @@ async def run_live(
             or not capabilities.structured_outputs.supported
         ):
             raise ValueError("Models API identity/capabilities differ from the committed snapshot")
-        for row in (configured.role_inference.for_role(item) for item in CLAUDE_CALL_ROLES):
+        table = configured.role_inference
+        for row in (table.for_role(item) for item in table.declared_roles):
             if (
                 row.thinking_mode != "default"
                 and not getattr(capabilities.thinking.types, row.thinking_mode).supported

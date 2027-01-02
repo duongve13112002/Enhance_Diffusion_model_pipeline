@@ -173,6 +173,31 @@
 # Each judge grant lists the exact ordered original SOURCE and sample receipts;
 # the text-only negation call sends none. Review the separate edit job manifests
 # and update their pins before enabling these roles.
+#
+# Text-only SAM concept translation, disabled. Start from a profile with the SAM count route
+# or its SOURCE counter. Add sam_concept to the reviewed edit job's roles with no transfers,
+# renew the manifest pin and qualify the count route with the selected translator.
+# vlm_role_backends:
+#   sam_concept: luna
+# count_verification:
+#   sam:
+#     concept_provider_id: openai
+#     concept_max_calls_per_job: null
+#     concept_timeout_seconds: 30.0
+#     openai_concept: {max_calls_per_job: 2, timeout_seconds: 20.0}
+# openai_vlm:
+#   window:
+#     role_limits: {sam_concept: 2}
+#     max_calls_per_job: 40
+#
+# Model-memory confirmation, disabled. In the model-memory overlay select luna_vision as one
+# ordered confirmer backend, use the exact window model and list openai as an attester.
+# Give the reviewed generation job its own model_memory role and one {runtime: candidate} slot.
+# Insert this member in generation_pipeline.model_memory_pass.confirmers and put luna_vision
+# in the same position in vlm_role_backends.model_memory.
+#   {provider_id: openai, model_id: gpt-6-luna, vlm_stage: null, timeout_seconds: 20}
+# With two confirmers and max_calls_per_job: 8 in the pass, add model_memory: 4 to
+# openai_vlm.window.role_limits and raise its aggregate cap to 40 for this overlay.
 requirement_planner:
   audit_provider_id: openai
 vlm:

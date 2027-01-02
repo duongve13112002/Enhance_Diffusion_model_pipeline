@@ -51,7 +51,7 @@ def test_a_local_concept_provider_composes_no_cloud_client() -> None:
         cloud_concept_client_factory(resolved_of("local"))
 
 
-@pytest.mark.parametrize("provider", ["openai", "Claude", "gemini "])
+@pytest.mark.parametrize("provider", ["unregistered", "Claude", "gemini "])
 def test_an_unknown_or_misspelled_provider_composes_nothing(provider: str) -> None:
     with pytest.raises(ValueError, match="not a cloud provider"):
         cloud_concept_client_factory(resolved_of(provider))

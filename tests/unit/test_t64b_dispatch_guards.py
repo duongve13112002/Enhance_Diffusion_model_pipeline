@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from image_correction import claude_client
 from image_correction.auto_reference_artifacts import (
     StoredReply,
     StoredReplyError,
@@ -22,7 +25,10 @@ from image_correction.auto_reference_audit import _AUDIT_SYSTEM, _judgement_requ
 from image_correction.auto_reference_judge_receipt import KIND_AUDIT
 from image_correction.auto_reference_negation_judge import _SYSTEM, response_schema
 from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.config import ResolvedRuntimeSettings
+from image_correction.generation_concept_selection import ConceptSelectionStage
 from image_correction.openai_vlm_ledger import OpenAILedger
+from image_correction.openai_vlm_settings import registered_stage
 from image_correction.reference_judge_providers import (
     CloudReferenceJudge,
     GeminiJudgeRefusedError,
@@ -30,10 +36,15 @@ from image_correction.reference_judge_providers import (
     bound_judge_session,
     hosted_reference_judge_from_settings,
 )
+from image_correction.route_a_provider import route_a_provider_from_registry
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit import claude_fixtures
+from tests.unit.route_a_doubles import PoolDouble, concept, keyword
 from tests.unit.test_correction_jobs import create_job, store
+from tests.unit.test_openai_vlm import mock_sdk
 from tests.unit.test_t64b_edit_planning import (
     AUDITED,
+    EDIT,
     JOB,
     JUDGE,
     ORIGINAL,
@@ -207,6 +218,97 @@ def test_judge_call_timeout_starts_after_ledger_handoff(
             timeout_seconds=0.25,
         )
     assert len(calls) == 1 and json.loads(result.content) == reply
+
+
+def window_debits(profile: ResolvedRuntimeSettings, provider: str, role: str) -> int:
+    """The calls of ``role`` that the provider's window still counts for the job."""
+
+    if provider == "openai":
+        block = profile.settings.openai_vlm
+        assert block is not None
+        return OpenAILedger(
+            profile.project_paths, block, stage=registered_stage(role, "edit")
+        ).reservations(JOB)
+    claude = profile.settings.claude
+    assert claude is not None
+    path = profile.project_paths.resolve(claude.ledger.path, approved_directories={"runs"})
+    with closing(sqlite3.connect(path)) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) FROM claude_arm_calls c JOIN claude_call_reservations r "
+            "ON r.call_id=c.call_id WHERE r.job_id=? AND r.role=? AND r.state!='cancelled'",
+            (JOB, role),
+        ).fetchone()
+    return int(row[0])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["openai", "claude"])
+@pytest.mark.parametrize("sent", [False, True], ids=["expired-after-debit", "no-response"])
+async def test_an_edit_selector_debit_stays_only_when_the_call_may_have_been_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, sent: bool
+) -> None:
+    profile = deploy(tmp_path, provider, EDIT, configure(provider, EDIT))
+    calls = silent_transport(monkeypatch, provider)
+    expired = False
+    committed: list[int] = []
+    ledger_type = OpenAILedger if provider == "openai" else ClaudeCallLedger
+    dispatch = ledger_type.dispatch
+
+    def commit(*args: Any, **kwargs: Any) -> Any:
+        nonlocal expired
+        result = dispatch(*args, **kwargs)
+        committed.append(1)
+        expired = not sent
+        return result
+
+    monkeypatch.setattr(ledger_type, "dispatch", commit)
+    selection = profile.settings.correction.references.catalogue.selection
+    stage = ConceptSelectionStage(
+        settings=selection,
+        pool_client=PoolDouble(default=[concept(1), concept(2)]),
+        provider=route_a_provider_from_registry(profile, selection, edit_catalogue=True),
+        edit_catalogue=True,
+    )
+    result = await stage.select(
+        job_id=JOB,
+        allow_cloud=True,
+        original_prompt_sha256=ORIGINAL,
+        keywords=(keyword(1),),
+        record=stage.new_record(),
+        deadline_monotonic=time.monotonic() + 30,
+        cancelled=lambda: expired,
+    )
+    assert not result.picks and committed == [1]
+    assert len(calls) == window_debits(profile, provider, EDIT) == int(sent)
+
+
+@pytest.mark.parametrize("provider", ["openai", "claude"])
+def test_a_reference_judge_call_without_a_response_stays_charged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    calls = silent_transport(monkeypatch, provider)
+    judge, session, ask = audit(tmp_path, provider)
+    with pytest.raises(GeminiJudgeRefusedError):
+        ask()
+    assert len(calls) == len(judge.finish(session).calls) == 1
+
+
+def silent_transport(monkeypatch: pytest.MonkeyPatch, provider: str) -> list[dict[str, Any]]:
+    """An SDK double that takes the request and never answers it."""
+
+    transport(monkeypatch, provider)
+    lost = TimeoutError("offline SDK double received the request without a response")
+    if provider == "openai":
+        return mock_sdk(monkeypatch, [lost])
+    fake = claude_fixtures.FakeClient()
+
+    async def create(**kwargs: Any) -> Any:
+        fake.calls.append(kwargs)
+        raise lost
+
+    monkeypatch.setattr(fake, "create", create)
+    monkeypatch.setattr(claude_client, "official_claude_client", claude_fixtures.FakeFactory(fake))
+    return fake.calls
 
 
 def test_a_stored_reply_cannot_attest_for_a_renamed_request(

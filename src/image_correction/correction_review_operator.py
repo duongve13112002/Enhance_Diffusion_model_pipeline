@@ -421,6 +421,7 @@ def _relative_count_sources(
             verbatim_languages=frozenset(sam_counter.verbatim_languages),
             allow_cloud=allow_cloud,
             original_prompt_sha256=original_prompt_sha256,
+            deadline_monotonic=deadline_monotonic,
         )
 
     try:

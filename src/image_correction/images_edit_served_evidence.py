@@ -268,6 +268,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "os_file_locks.py",
     "model_artifacts.py",
     "model_memory_pass.py",
+    "model_memory_stage.py",
     "openai_images_correction_route.py",
     "openai_transport_safety.py",
     "outbound_tls.py",
@@ -465,6 +466,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "text_check.py",
     "candidate_text.py",
     "mark_inventory.py",
+    "cloud_mark_judge.py",
     "source_mark_evidence.py",
     "text_expectations.py",
     # Shared Claude admission and its prepared OCR image dependency.

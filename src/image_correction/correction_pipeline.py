@@ -177,7 +177,7 @@ from image_correction.result_gate import (
     ResultGateInput,
     apply_result_gate,
 )
-from image_correction.source_mark_evidence import SourceMarkGateInput
+from image_correction.source_mark_evidence import SourceMarkGateInput, source_mark_job_sha256
 from image_correction.structural_verification import GlobalStructurePixelInput
 from image_correction.support_preview import EnvelopeSupportEvidence, RelationEnvelopeEvidence
 from image_correction.technical_verifier import (
@@ -2945,9 +2945,10 @@ class CorrectionPipeline:
             candidate_sha256=technical.candidate_sha256,
             deadline_monotonic=work.deadline_monotonic,
         )
-        return self._result_gate(
-            gate_input.model_copy(update={"source_marks": SourceMarkGateInput(record=record)})
+        marks = SourceMarkGateInput(
+            record=record, cloud_job_sha256=source_mark_job_sha256(work.job_id)
         )
+        return self._result_gate(gate_input.model_copy(update={"source_marks": marks}))
 
     def _preservation_binding_problem(
         self,

@@ -19,16 +19,19 @@ from image_correction.claude_capabilities import (
 from image_correction.claude_settings import (
     CLAUDE_CALL_ROLES,
     CLAUDE_EDIT_PLANNING_ROLES,
+    CLAUDE_MARK_INVENTORY_ROLE,
     ClaudeSettings,
 )
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
+from image_correction.paths import ProjectPaths
 from tests.config_factories import declared_vlm_identity, verification_settings
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vlm_backend_profiles import with_claude_planner
 from tests.unit.claude_fixtures import (
     ROOT,
     client,
+    every_role_row,
     paths,
     priced_settings,
     profile,
@@ -90,14 +93,6 @@ for _role in CLAUDE_CALL_ROLES:
         OVERRIDES[f"role_inference.{_role}.{_field}"] = _pair
 
 
-def inference_profile() -> dict[str, Any]:
-    raw = profile()
-    rows = raw["role_inference"]
-    for role in CLAUDE_EDIT_PLANNING_ROLES:
-        rows[role] = dict(rows["concept_select_primary"])
-    return raw
-
-
 def with_role(role: str, **fields: Any) -> dict[str, Any]:
     """A ``role_inference`` update: the profile's table with ``fields`` changed on one row."""
 
@@ -117,7 +112,7 @@ def set_leaf(value: dict[str, Any], key: str, item: Any) -> None:
 @pytest.mark.parametrize("key", OVERRIDES)
 def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
     override, invalid = OVERRIDES[key]
-    raw = inference_profile()
+    raw = profile() | {"role_inference": every_role_row()}
     if key in {"prompt_cache", "prompt_cache_ttl"}:
         raw["prompt_cache"] = "system"
         raw["prompt_cache_ttl"] = "5m"
@@ -315,7 +310,7 @@ def test_planner_repair_requires_the_primary_role_to_be_enabled() -> None:
 
 @pytest.mark.parametrize("role", CLAUDE_CALL_ROLES)
 def test_enabled_thinking_budget_is_validated_and_not_ignored(role: str) -> None:
-    raw = inference_profile()
+    raw = profile() | {"role_inference": every_role_row()}
     row = raw["role_inference"][role]
     row.update(thinking_mode="enabled", thinking_budget_tokens=2048)
     configured = ClaudeSettings.model_validate(raw)
@@ -356,9 +351,8 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
         | {f"escalation.{leaf}" for leaf in ESCALATION_LEAVES}
     )
     # The USD guard leaves (decision 297c) are tracked in test_claude_usd_budget.py.
-    assert {
-        item for item in leaves(inference_profile()) if ".budget.usd." not in f".{item}"
-    } == covered
+    declared = leaves(profile() | {"role_inference": every_role_row()})
+    assert {item for item in declared if ".budget.usd." not in f".{item}"} == covered
 
 
 def test_approved_model_ids_override_and_refusals() -> None:
@@ -704,3 +698,104 @@ def test_capability_check_covers_effective_role_response_format_modes(
         role_response_format_modes={},
     )
     assert load_capabilities(project_paths, all_prompt_only).structured_output is False
+
+
+OPT_IN_ROLES = (*CLAUDE_EDIT_PLANNING_ROLES, CLAUDE_MARK_INVENTORY_ROLE)
+
+
+def rows_without_opt_in() -> dict[str, Any]:
+    """The profile's ``role_inference`` with the keys of the three opt-in rows removed."""
+
+    return {role: row for role, row in every_role_row().items() if role not in OPT_IN_ROLES}
+
+
+def unstructured_snapshot(root: Path) -> tuple[ProjectPaths, str]:
+    """A test-local snapshot whose first model lacks structured output, with its digest."""
+
+    project_paths = paths(root)
+    snapshot = root / "configs/providers/claude-capabilities-20261008.json"
+    data = json.loads(snapshot.read_text(encoding="utf-8"))
+    data["models"][0]["structured_output"] = False
+    snapshot.write_text(json.dumps(data), encoding="utf-8")
+    return project_paths, hashlib.sha256(snapshot.read_bytes()).hexdigest()
+
+
+def test_a_profile_without_the_opt_in_rows_and_grants_loads(tmp_path: Path) -> None:
+    configured = settings(role_inference=rows_without_opt_in())
+    assert not set(OPT_IN_ROLES) & set(configured.role_inference.declared_roles)
+    assert not any(configured.escalation.allows(role) for role in OPT_IN_ROLES)
+    assert load_capabilities(paths(tmp_path), configured).structured_output is True
+
+
+@pytest.mark.parametrize("role", CLAUDE_EDIT_PLANNING_ROLES)
+@pytest.mark.parametrize("row", ["absent", "null", "declared"])
+def test_a_format_override_for_an_edit_planning_role_needs_structured_output(
+    tmp_path: Path, role: str, row: str
+) -> None:
+    project_paths, digest = unstructured_snapshot(tmp_path)
+    table = rows_without_opt_in()
+    if row != "absent":
+        table[role] = every_role_row()[role] if row == "declared" else None
+    base = {
+        "capability_snapshot_sha256": digest,
+        "response_format_mode": "prompt_only",
+        "role_inference": table,
+    }
+    load_capabilities(project_paths, settings(**base, role_response_format_modes={}))
+    with pytest.raises(ClaudeSetupError, match="structured output"):
+        load_capabilities(
+            project_paths, settings(**base, role_response_format_modes={role: "json_schema"})
+        )
+
+
+@pytest.mark.parametrize("role", CLAUDE_EDIT_PLANNING_ROLES)
+def test_an_edit_planning_role_without_a_row_is_checked_for_the_inherited_format(
+    tmp_path: Path, role: str
+) -> None:
+    project_paths, digest = unstructured_snapshot(tmp_path)
+    others = {name: "prompt_only" for name in CLAUDE_CALL_ROLES if name != role}
+    base = {
+        "capability_snapshot_sha256": digest,
+        "response_format_mode": "json_schema",
+        "role_inference": rows_without_opt_in(),
+    }
+    with pytest.raises(ClaudeSetupError, match="structured output"):
+        load_capabilities(project_paths, settings(**base, role_response_format_modes=others))
+    load_capabilities(
+        project_paths,
+        settings(**base, role_response_format_modes={**others, role: "prompt_only"}),
+    )
+
+
+def test_the_mark_inventory_format_is_checked_once_its_row_is_declared(tmp_path: Path) -> None:
+    # Without its row the role cannot be granted (``test_cloud_mark_inventory``), so no call
+    # uses the override.
+    project_paths, digest = unstructured_snapshot(tmp_path)
+    role = CLAUDE_MARK_INVENTORY_ROLE
+    base = {
+        "capability_snapshot_sha256": digest,
+        "response_format_mode": "prompt_only",
+        "role_response_format_modes": {role: "json_schema"},
+    }
+    table = rows_without_opt_in()
+    load_capabilities(project_paths, settings(**base, role_inference=table))
+    table[role] = every_role_row()[role]
+    with pytest.raises(ClaudeSetupError, match="structured output"):
+        load_capabilities(project_paths, settings(**base, role_inference=table))
+
+
+@pytest.mark.parametrize("role", OPT_IN_ROLES)
+@pytest.mark.parametrize(
+    ("fields", "match"),
+    [
+        ({"thinking_mode": "enabled", "thinking_budget_tokens": 1024}, "thinking type"),
+        ({"effort": "xhigh"}, "effort level"),
+    ],
+)
+def test_a_declared_opt_in_row_outside_the_snapshot_is_refused(
+    tmp_path: Path, role: str, fields: dict[str, Any], match: str
+) -> None:
+    table = rows_without_opt_in()
+    table[role] = {**every_role_row()[role], **fields}
+    with pytest.raises(ClaudeSetupError, match=f"{role} {match}"):
+        load_capabilities(paths(tmp_path), settings(role_inference=table))

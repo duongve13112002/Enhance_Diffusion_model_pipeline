@@ -394,6 +394,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "images_edit_served_evidence.py",
     "model_artifacts.py",
     "model_memory_pass.py",
+    "model_memory_stage.py",
     "openai_transport_safety.py",
     "outbound_tls.py",
     "private_flux_evaluation.py",
@@ -569,6 +570,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "text_check.py",
     "candidate_text.py",
     "mark_inventory.py",
+    "cloud_mark_judge.py",
     "source_mark_evidence.py",
     "text_expectations.py",
     # Shared Claude admission and its prepared OCR image dependency.

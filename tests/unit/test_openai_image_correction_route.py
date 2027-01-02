@@ -60,6 +60,7 @@ from image_correction.reference_dispatch import EDIT_DISPATCH
 from image_correction.reference_prompt_compiler import compile_openai_image_instruction
 from image_correction.support_assembly import assemble_correction_pipeline_input, policy_sha256
 from tests.registry_authority_fixtures import request_for_reviewed_support
+from tests.support.cloud_mark_scope import stated_scopes
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.test_candidate_coordinator import passed_result
 from tests.unit.test_gemini_correction_route import _NoExteriorJudge, _profile_payload
@@ -727,6 +728,23 @@ def test_the_normal_route_sends_one_consented_call(
     # Before the images are read, before the debit and inside the debit.
     assert registry.admitted == 3 and not registry.open
     assert executor._calls == {}
+
+
+def test_the_cloud_mark_scope_is_the_reviewed_job_and_its_consent(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Provider(monkeypatch, reply(OUTPUT))
+    executor, context, registry, _ = executor_for(project_tmp, monkeypatch)
+    registry.authorization.visual_context = SimpleNamespace(
+        original_prompt_sha256=sha(PROMPT.encode())
+    )
+    compose_with(monkeypatch, [])
+    stated = stated_scopes(monkeypatch, base_module)
+    executor.execute(context)
+    (scope,) = stated
+    assert (scope.job_id, scope.allow_cloud) == ("job-1", True)
+    assert scope.original_prompt_sha256 == sha(PROMPT.encode())
+    assert scope.generated_source is None
 
 
 @pytest.mark.parametrize("answers", [0, 1, 2])

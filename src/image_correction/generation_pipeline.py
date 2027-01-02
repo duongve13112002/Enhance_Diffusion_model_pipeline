@@ -420,6 +420,7 @@ from image_correction.user_mask import (
 )
 from image_correction.user_supplied_references import UserReferenceError, UserSuppliedReference
 from image_correction.variant_selection import decisions_document
+from image_correction.vlm_provider_ids import PROVIDER_OPENAI
 from image_correction.wait_limits import bounded_offset, bounded_wait, utc_deadline
 
 logger = logging.getLogger(__name__)
@@ -10081,6 +10082,7 @@ def _verdict_record_document(
     run = pending.run
     ranked = pending.result.ranked
     planner = run.record.get("planner")
+    memory_pin = _openai_model_memory_pin(run.record)
     return {
         "schema": TEXT_VERDICT_RECORD_SCHEMA
         if "candidate_text" in run.record
@@ -10093,6 +10095,7 @@ def _verdict_record_document(
         "requirements_sha256": ranked[0].requirements_sha256,
         "original_prompt_sha256": pending.original_prompt_sha256,
         "references_sha256": pending.references_sha256,
+        **({"model_memory_sha256": memory_pin} if memory_pin is not None else {}),
         **(
             {"candidate_text": run.record["candidate_text"]}
             if "candidate_text" in run.record
@@ -10131,6 +10134,22 @@ _VERDICT_RECORD_KEYS: Final = frozenset(
         "verdicts",
     }
 )
+
+
+def _openai_model_memory_pin(record: Mapping[str, Any]) -> str | None:
+    memory = record.get("model_memory_pass")
+    if not isinstance(memory, Mapping) or memory.get("status") != "confirmed":
+        return None
+    confirmers = memory.get("confirmers")
+    if not isinstance(confirmers, list) or not any(
+        isinstance(item, Mapping) and item.get("provider_id") == PROVIDER_OPENAI
+        for item in confirmers
+    ):
+        return None
+    pin = memory.get("record_sha256")
+    return pin if isinstance(pin, str) and _digest_text(pin) else None
+
+
 _VERDICT_ENTRY_KEYS: Final = frozenset(
     {
         "candidate_index",
@@ -10188,12 +10207,18 @@ def _restored_verdict(
         return None
     if not isinstance(document, dict):
         return None
+    memory_pin = _openai_model_memory_pin(job.record)
+    expected_keys = _VERDICT_RECORD_KEYS
+    if memory_pin is not None:
+        expected_keys = expected_keys | {"model_memory_sha256"}
+        if document.get("model_memory_sha256") != memory_pin:
+            return None
     text = job.record.get("candidate_text")
     if text is None:
-        if set(document) != _VERDICT_RECORD_KEYS or document["schema"] != VERDICT_RECORD_SCHEMA:
+        if set(document) != expected_keys or document["schema"] != VERDICT_RECORD_SCHEMA:
             return None
     elif (
-        set(document) != _VERDICT_RECORD_KEYS | {"candidate_text"}
+        set(document) != expected_keys | {"candidate_text"}
         or document["schema"] != TEXT_VERDICT_RECORD_SCHEMA
         or document["candidate_text"] != text
         or not isinstance(text, dict)

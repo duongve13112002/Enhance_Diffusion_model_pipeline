@@ -17,18 +17,22 @@ would have blocked.
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import hashlib
+import json
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Final
 
 from image_correction.call_limits import admits
+from image_correction.count_source_counter import _handoff_deadline
 from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     ReferenceVerifyCallable,
+    VerifierReply,
 )
 from image_correction.image_headers import EncodedImageHeader, read_encoded_image_header
 from image_correction.model_memory_pass import (
@@ -45,6 +49,7 @@ from image_correction.model_memory_pass import (
     RESPONSE_SCHEMA,
     SYSTEM_TEXT,
     UNPARSEABLE,
+    VERDICTS,
     Confirmer,
     Item,
     Reading,
@@ -53,7 +58,20 @@ from image_correction.model_memory_pass import (
     record_is_bound,
     user_text,
 )
-from image_correction.qwen_client import InlineImageAttachment
+from image_correction.openai_vlm_settings import (
+    MODEL_MEMORY_STAGE,
+    CallAdmission,
+    JobKey,
+    StageContract,
+)
+from image_correction.qwen_client import InlineImageAttachment, parse_single_json_object
+from image_correction.route_a_reply_capture import ReplyCapture
+from image_correction.vlm_providers import ProviderImage, ProviderRequest, ProviderSetupError
+
+if TYPE_CHECKING:
+    from image_correction.openai_vlm_provider import OpenAIVlmProvider
+
+_CANDIDATE_LABEL: Final = "CANDIDATE"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +80,7 @@ class ConfirmerHandle:
 
     provider_id: str
     model_id: str
-    ask: ReferenceVerifyCallable
+    ask: ReferenceVerifyCallable | OpenAIModelMemoryVerifier
     admission: Callable[..., str | None] | None
     timeout_seconds: int
 
@@ -109,7 +127,7 @@ class ModelMemoryStage:
     ) -> bool:
         """Whether a stored record may be replayed by a resumed job (see ``record_is_bound``)."""
 
-        return record_is_bound(
+        if not record_is_bound(
             record,
             job_id=job_id,
             ledger_sha256=ledger_sha256,
@@ -119,7 +137,26 @@ class ModelMemoryStage:
             candidate_sha256s=candidate_sha256s,
             min_confirmers=self._limits.min_confirmers,
             require_distinct_providers=self._limits.require_distinct_providers,
-        )
+        ):
+            return False
+        assert isinstance(record, Mapping)
+        by_requirement = {item.requirement_id: item for item in items}
+        try:
+            return all(
+                handle.ask.holds(
+                    row,
+                    job_id=job_id,
+                    ledger_sha256=ledger_sha256,
+                    original=original_prompt_sha256,
+                    item=by_requirement[row["requirement_id"]],
+                )
+                for handle in self._handles
+                if isinstance(handle.ask, OpenAIModelMemoryVerifier)
+                for row in record["readings"]
+                if row["provider_id"] == handle.provider_id
+            )
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            return False
 
     def confirm(
         self,
@@ -132,6 +169,7 @@ class ModelMemoryStage:
         candidates: Sequence[CandidateImage],
         remaining: Callable[[], float],
         cancelled: Callable[[], bool],
+        deadline_monotonic: float | None = None,
     ) -> dict[str, Any]:
         """Ask every confirmer about every keyword on every candidate; return the waiver record."""
 
@@ -180,6 +218,8 @@ class ModelMemoryStage:
             headers[image.sha256] = header
 
         stage_end = time.monotonic() + limits.stage_seconds
+        if deadline_monotonic is not None:
+            stage_end = min(stage_end, deadline_monotonic)
         readings: list[Reading] = []
         calls = 0
         with ThreadPoolExecutor(max_workers=len(self._handles)) as pool:
@@ -203,6 +243,10 @@ class ModelMemoryStage:
                             item,
                             job_id,
                             min(float(handle.timeout_seconds), budget),
+                            original_prompt_sha256,
+                            ledger_sha256,
+                            stage_end,
+                            cancelled,
                         )
                         for handle in self._handles
                     ]
@@ -255,6 +299,10 @@ def _ask_one(
     item: Item,
     job_id: str,
     seconds: float,
+    original: str,
+    ledger_sha256: str,
+    deadline: float,
+    cancelled: Callable[[], bool],
 ) -> Reading:
     """One call; any fault is a non-confirmation reading, never an exception."""
 
@@ -263,6 +311,7 @@ def _ask_one(
         response_sha256: str | None = None,
         call_id: str | None = None,
         served: str | None = None,
+        reply_text: str | None = None,
     ) -> Reading:
         return Reading(
             candidate_sha256,
@@ -273,17 +322,31 @@ def _ask_one(
             response_sha256,
             call_id,
             served,
+            reply_text,
         )
 
     try:
-        reply = handle.ask(
-            system_text=SYSTEM_TEXT,
-            user_text=user_text(item.text),
-            images=(attachment,),
-            owner_run_id=job_id,
-            response_schema=RESPONSE_SCHEMA,
-            timeout_seconds=seconds,
-        )
+        ask = handle.ask
+        if isinstance(ask, OpenAIModelMemoryVerifier):
+            reply = ask.confirm_cell(
+                item,
+                attachment,
+                job_id=job_id,
+                original=original,
+                ledger_sha256=ledger_sha256,
+                deadline=deadline,
+                timeout=seconds,
+                cancelled=cancelled,
+            )
+        else:
+            reply = ask(
+                system_text=SYSTEM_TEXT,
+                user_text=user_text(item.text),
+                images=(attachment,),
+                owner_run_id=job_id,
+                response_schema=RESPONSE_SCHEMA,
+                timeout_seconds=seconds,
+            )
     except ReferenceVerifierError as error:
         received = error.reply_sha256s[-1:]
         return reading(FAILED, received[0] if received else None, error.call_id)
@@ -304,9 +367,149 @@ def _ask_one(
         return reading(
             MODEL_UNVERIFIED, digest, call_id if type(call_id) is str else None, served_model
         )
+    verdict = parse_verdict(content)
     return reading(
-        parse_verdict(content), digest, call_id if type(call_id) is str else None, served_model
+        verdict,
+        digest,
+        call_id if type(call_id) is str else None,
+        served_model,
+        content if isinstance(ask, OpenAIModelMemoryVerifier) and verdict in VERDICTS else None,
     )
+
+
+def _validate_memory_reply(value: Mapping[str, Any]) -> None:
+    if set(value) != {"verdict"} or value["verdict"] not in VERDICTS:
+        raise ValueError("invalid model-memory reply")
+
+
+class OpenAIModelMemoryCodec:
+    @property
+    def schemas(self) -> tuple[dict[str, Any], ...]:
+        return (dict(RESPONSE_SCHEMA),)
+
+    def __call__(self, request: ProviderRequest, admission: CallAdmission) -> StageContract:
+        value = parse_single_json_object(request.user_text, len(request.user_text.encode()))
+        entity = value.get("entity")
+        if (
+            type(entity) is not str
+            or not entity.strip()
+            or admission.role != MODEL_MEMORY_STAGE
+            or request.prompt_revision != PROMPT_ID
+            or request.system_text != SYSTEM_TEXT
+            or request.user_text != user_text(entity)
+            or request.schema != RESPONSE_SCHEMA
+            or tuple(image.label for image in request.images) != (_CANDIDATE_LABEL,)
+        ):
+            raise ValueError("OpenAI model-memory request differs from its codec")
+        return StageContract(
+            PROMPT_ID, SYSTEM_TEXT, RESPONSE_SCHEMA, (_CANDIDATE_LABEL,), _validate_memory_reply
+        )
+
+
+def _cell_key(item: Item, image_sha256: str, ledger_sha256: str) -> str:
+    data = json.dumps(
+        [PROMPT_ID, ledger_sha256, item.requirement_id, item.text_sha256, image_sha256]
+    )
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+class OpenAIModelMemoryVerifier:
+    def __init__(self, provider: OpenAIVlmProvider, role_cap: int | None) -> None:
+        self._provider = provider
+        self._cap = role_cap
+        self._admitted: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+            "openai_model_memory_admitted", default=None
+        )
+
+    def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
+        refusal = self._provider.admission_refusal(
+            allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
+        )
+        self._admitted.set(original_prompt_sha256 if refusal is None else None)
+        return refusal
+
+    def confirm_cell(
+        self,
+        item: Item,
+        attachment: InlineImageAttachment,
+        *,
+        job_id: str,
+        original: str,
+        ledger_sha256: str,
+        deadline: float,
+        timeout: float,
+        cancelled: Callable[[], bool],
+    ) -> VerifierReply:
+        if self._admitted.get() != original:
+            raise ProviderSetupError("OpenAI model-memory job has no grant")
+
+        def current() -> bool:
+            return time.monotonic() < deadline
+
+        def active() -> bool:
+            return current() and not cancelled()
+
+        async def call() -> VerifierReply:
+            from image_correction.openai_vlm_provider import StageImage
+
+            if not active():
+                raise TimeoutError("OpenAI model-memory deadline passed")
+            provider = self._provider
+            refusal = provider.admission_refusal(allow_cloud=True, original_prompt_sha256=original)
+            if refusal is not None:
+                raise ProviderSetupError(refusal)
+            image = ProviderImage(_CANDIDATE_LABEL, attachment.media_type, attachment.data)
+            origin = JobKey(mode="generate", original_sha256=original)
+            identity = provider.bind_transfers(
+                job_id=job_id, produced={0: StageImage(job_id, origin, "candidate", 0, image)}
+            )
+            request = ProviderRequest(
+                call_id=await provider.call_id(
+                    job_id, _cell_key(item, attachment.sha256, ledger_sha256)
+                ),
+                prompt_revision=PROMPT_ID,
+                system_text=SYSTEM_TEXT,
+                user_text=user_text(item.text),
+                schema=RESPONSE_SCHEMA,
+                images=(image,),
+                identity=identity,
+            )
+            job_end = _handoff_deadline(deadline, None, time.monotonic)
+            result = await provider.complete(
+                request,
+                _validate_memory_reply,
+                job_id=job_id,
+                deadline=job_end,
+                role_cap=self._cap,
+                seen=ReplyCapture(),
+                send_once=True,
+                is_active=active,
+                dispatch_is_active=current,
+                handoff_timeout_seconds=timeout,
+            )
+            if (
+                not active()
+                or asyncio.get_running_loop().time() >= job_end
+                or result.identity_verified is not True
+                or not result.ledger_call_id
+            ):
+                raise ProviderSetupError("OpenAI model-memory reply has no current binding")
+            return VerifierReply(
+                result.content, result.sha256, provider.model_id, call_id=result.ledger_call_id
+            )
+
+        return asyncio.run(call())
+
+    def holds(
+        self, row: Mapping[str, Any], *, job_id: str, ledger_sha256: str, original: str, item: Item
+    ) -> bool:
+        return self._provider.reply_held(
+            job_id=job_id,
+            original_sha256=original,
+            keyword_id=_cell_key(item, row["candidate_sha256"], ledger_sha256),
+            call_id=row["call_id"],
+            reply_sha256=row["response_sha256"],
+        )
 
 
 __all__ = [

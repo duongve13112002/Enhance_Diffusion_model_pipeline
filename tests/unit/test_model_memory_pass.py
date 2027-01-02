@@ -258,12 +258,11 @@ def test_collision_key_folds_compatibility_forms() -> None:
     assert collision_key("a") != collision_key("b")
 
 
-def test_three_families_confirm_and_unknown_providers_have_no_adapter() -> None:
-    # Decision 555 (1B): Gemini confirms in its own stage (listing is checked by the settings).
-    for other in ("openai", "qwen", "claude-api", "LOCAL", "", None, 3):
+def test_configured_families_confirm_and_unknown_providers_have_no_adapter() -> None:
+    for other in ("qwen", "claude-api", "LOCAL", "", None, 3):
         refusal = provider_refusal(other)
         assert refusal is not None and refusal.startswith(CODE_PROVIDER_UNSUPPORTED)
-    for family in ("local", "claude", "gemini"):
+    for family in ("local", "claude", "gemini", "openai"):
         assert provider_refusal(family) is None
 
 

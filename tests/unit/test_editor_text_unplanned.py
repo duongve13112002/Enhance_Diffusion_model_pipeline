@@ -9,6 +9,7 @@ transport and the token counters are labelled doubles.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 from dataclasses import replace
@@ -33,6 +34,7 @@ from unplanned_text_cases import (
     golden_digests,
 )
 
+import image_correction.openai_images_correction_route as route_module
 from image_correction import planning_dispatch as pd
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
@@ -45,6 +47,7 @@ from image_correction.reference_prompt_compiler import (
     QWEN_DIRECT_PROMPT_ID,
     ReferencePromptError,
 )
+from tests.support.cloud_mark_scope import stated_scopes
 from tests.unit.prompt_token_fakes import RESERVED_TOKENS, fake_counter
 from tests.unit.test_correction_production import _qwen_double
 from tests.unit.test_editor_text_direct import SENTENCES
@@ -360,6 +363,22 @@ async def test_a_correction_job_sends_and_records_the_same_direct_text(
         instruction.text,
         instruction.sha256,
     )
+    await rig.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_the_planless_path_states_its_own_cloud_mark_scope(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = masked_rig(project_tmp, monkeypatch)
+    rig.planning("scope")
+    stated = stated_scopes(monkeypatch, route_module)
+    await rig.run(rig.settle("scope", STOP))
+    (scope,) = stated
+    assert scope.job_id == "scope" and scope.allow_cloud is False
+    assert scope.original_prompt_sha256 == hashlib.sha256(PROMPT.encode()).hexdigest()
+    # No reviewed plan vouches for a linked SOURCE here.
+    assert scope.generated_source is None
     await rig.runtime.close()
 
 

@@ -29,6 +29,7 @@ from image_correction.candidate_coordinator import (
     read_unplanned_record,
 )
 from image_correction.candidate_text import text_scope_plan_digest, text_shadow_from_settings
+from image_correction.cloud_mark_judge import MarkJobScope
 from image_correction.composite_transport import is_planned_sent_source, plan_sent_edit
 from image_correction.config import (
     EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
@@ -343,6 +344,8 @@ class _UnplannedWork:
     user_mask: bytes | None
     keep_unchanged_requested: bool | None
     editor_text: EditorTextPlan | None
+    allow_cloud: bool
+    original_prompt_sha256: str
 
 
 def _no_visual_report(*_args: object, **_kwargs: object) -> VerificationReport | None:
@@ -1087,6 +1090,10 @@ class OpenAIImagesCorrectionRouteExecutor:
             user_mask=assets.user_mask,
             keep_unchanged_requested=policy.keep_unchanged,
             editor_text=self._unplanned_editor_text(descriptor),
+            allow_cloud=policy.allow_cloud,
+            original_prompt_sha256=hashlib.sha256(
+                assets.request.original_prompt.encode("utf-8")
+            ).hexdigest(),
         )
 
     def _execute_unplanned(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
@@ -1142,7 +1149,18 @@ class OpenAIImagesCorrectionRouteExecutor:
                 optional_policy=optional_check_policy_from(self._resolved.settings),
                 global_structure=global_structure_parameters_from(self._resolved.settings),
                 global_structure_decides=global_structure_decides_from(self._resolved.settings),
-                text_mark_shadow=text_shadow_from_settings(self._resolved),
+                # A linked generation keeps its source proof with the reviewed plan this path does
+                # not have, so an OpenAI grant that waits for that SOURCE refuses the call.
+                text_mark_shadow=text_shadow_from_settings(
+                    self._resolved,
+                    mark_scope=lambda: MarkJobScope(
+                        job_id=context.job_id,
+                        allow_cloud=verified.allow_cloud,
+                        original_prompt_sha256=verified.original_prompt_sha256,
+                        cancelled=attempt.cancelled,
+                        dispatch_cancelled=owned.cancelled.is_set,
+                    ),
+                ),
             )
             request = verified.request
             work = CorrectionPipelineInput(
@@ -1239,11 +1257,12 @@ class OpenAIImagesCorrectionRouteExecutor:
             sam = self._sam_client_factory()
             owned.own_cleanup(sam.close)
             runtime_settings = self._resolved.settings
+            authority = self._registry.resolve_authority(authorization)
             visual = visual_pipeline_verifier_from_settings(
                 self._resolved,
                 context=authorization.visual_context,
                 reviewed_plan=authorization.support_request.reviewed_plan,
-                authority=self._registry.resolve_authority(authorization),
+                authority=authority,
                 allow_cloud=authorization.support_request.policy.allow_cloud,
                 escalation_job_id=context.job_id,
                 named_edit_route_id=context.service_id,
@@ -1316,7 +1335,20 @@ class OpenAIImagesCorrectionRouteExecutor:
                 optional_policy=optional_check_policy_from(self._resolved.settings),
                 global_structure=global_structure_parameters_from(self._resolved.settings),
                 global_structure_decides=global_structure_decides_from(self._resolved.settings),
-                text_mark_shadow=text_shadow_from_settings(self._resolved),
+                text_mark_shadow=text_shadow_from_settings(
+                    self._resolved,
+                    mark_scope=lambda: MarkJobScope(
+                        job_id=context.job_id,
+                        allow_cloud=authorization.support_request.policy.allow_cloud,
+                        original_prompt_sha256=authorization.visual_context.original_prompt_sha256,
+                        generated_source=authority.generated_source,
+                        cancelled=lambda: owned.cancelled.is_set() or context.cancel_requested(),
+                        dispatch_cancelled=lambda: (
+                            owned.cancelled.is_set()
+                            or (dispatch_cancel is not None and dispatch_cancel())
+                        ),
+                    ),
+                ),
                 text_plan_sha256=verified_text_plan[0] if verified_text_plan else None,
             )
             support_remaining = context.support_deadline_monotonic - time.monotonic()
