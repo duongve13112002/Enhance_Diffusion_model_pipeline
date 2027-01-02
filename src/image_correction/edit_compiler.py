@@ -14,6 +14,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
     editor_rewrite_lines,
+    mask_limits_canvas,
     request_item_parts,
     request_user_sentence,
     requirement_is_absence,
@@ -153,7 +154,7 @@ def compile_edit_instruction(
         values[_REWRITE_VARIABLE] = section
     text = _render_v06(template_text, values, registered)
 
-    appendix_id, appendix_text = _select_appendix(request.selected_mask_transport)
+    appendix_id, appendix_text = _select_appendix(request)
     if appendix_text:
         text = f"{text}\n\n{appendix_text}"
     encoded = text.encode("utf-8")
@@ -341,12 +342,15 @@ def _render_regions(request: EditRequest, glossary: CompiledGlossary | None = No
     return "\n\n".join(blocks)
 
 
-def _select_appendix(mask_transport: MaskTransport) -> tuple[EditorAppendixId, str]:
-    if mask_transport is MaskTransport.VISUAL_HINT:
+def _select_appendix(request: EditRequest) -> tuple[EditorAppendixId, str]:
+    transport = request.selected_mask_transport
+    if transport not in {MaskTransport.NATIVE_MASK, MaskTransport.VISUAL_HINT}:
+        return EditorAppendixId.NONE, ""
+    if not mask_limits_canvas(request):
+        return EditorAppendixId.NONE, ""
+    if transport is MaskTransport.VISUAL_HINT:
         return EditorAppendixId.GEMINI_GUIDE_APPENDIX_V06, GEMINI_GUIDE_APPENDIX_V06
-    if mask_transport is MaskTransport.NATIVE_MASK:
-        return EditorAppendixId.LOCAL_NATIVE_MASK_APPENDIX_V06, LOCAL_NATIVE_MASK_APPENDIX_V06
-    return EditorAppendixId.NONE, ""
+    return EditorAppendixId.LOCAL_NATIVE_MASK_APPENDIX_V06, LOCAL_NATIVE_MASK_APPENDIX_V06
 
 
 def _ordered_images(request: EditRequest) -> tuple[CompiledImageManifestEntry, ...]:

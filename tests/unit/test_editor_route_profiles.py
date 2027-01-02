@@ -174,7 +174,12 @@ def _compose_bound_route_or_verify_old_report(
             for kind in SERVED_REPORT_KINDS
         )
         if not current:
-            with pytest.raises(ExternalServiceConfigurationError, match="report kind or schema"):
+            # An old local report is refused either by its report kind or, when its
+            # capability file predates required fields, already by the evidence schema.
+            with pytest.raises(
+                ExternalServiceConfigurationError,
+                match=r"report kind or schema|capability evidence is invalid",
+            ):
                 openai_images_config_from_settings(resolved, route_id)
             return None
         kind = next(

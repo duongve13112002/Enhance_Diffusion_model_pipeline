@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 
+from PIL import Image
+
 from image_correction.contracts import ImageSize
 from image_correction.edit_compiler import (
     GEMINI_GUIDE_APPENDIX_V06,
@@ -39,11 +41,16 @@ from image_correction.editor_contracts import (
     RequirementBinding,
     RequirementDisposition,
 )
+from image_correction.masking import encode_binary_mask
 from image_correction.references import ReferenceRole
 
 
 def _image(image_id: str, role: ImageRole) -> ImagePayload:
     data = image_id.encode()
+    if role in {ImageRole.REGION_GUIDE, ImageRole.NATIVE_MASK}:
+        mask = Image.new("L", (8, 6))
+        mask.putpixel((1, 1), 255)
+        data = encode_binary_mask(mask)
     return ImagePayload(
         descriptor=ImageDescriptor(
             image_id=image_id,

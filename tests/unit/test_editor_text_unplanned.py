@@ -90,7 +90,7 @@ def direct(dispatch: str, transport: MaskTransport, sentence: str | None = None)
 # ------------------------------------------------------------------- the checklist is unchanged
 
 
-def test_the_checklist_text_and_every_request_hash_equal_the_commit_before() -> None:
+def test_the_checklist_text_and_every_request_hash_match_the_golden() -> None:
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))["digests"]
     assert set(golden["dispatch"]) == set(DISPATCHES) and set(golden["form"]) == set(FORMS)
     for record in (None, EditorTextPlan(sentence=None, user_image_ids=())):
@@ -212,6 +212,8 @@ def test_a_mask_picture_is_the_last_image_and_has_one_role_line(
         f"marks the area of {tag.format('i', 1)} to change and its black region marks the area "
         "to keep."
     )
+    if dispatch == "implied_whole_image_scope":
+        line = f"{tag.format('I', number)} is a guide image. Do not copy it into the result."
     assert result.text.splitlines().count(line) == 1 and "native mask" not in result.text
     assert request.region_guide is not None
     assert len(result.images) == number
@@ -397,12 +399,7 @@ async def test_a_generation_edit_sends_the_direct_text_with_its_images(
         f"{rig.prompt}\nImage 1 is the image to edit.\n"
         "Image 2 shows the sample 1. Use it as an illustration.\n"
         "Image 3 shows the sample 2. Use it as an illustration.\n"
-        + (
-            "The native mask marks the only area that may change.\n"
-            if rig.capabilities.mask_transport is MaskTransport.NATIVE_MASK
-            else ""
-        )
-        + "Keep everything else in image 1 unchanged.\n"
+        "Keep everything else in image 1 unchanged.\n"
         "Return one edited image showing the full scene of image 1."
     )
     assert recorded_prompt(rig, JOB)["text"] == instruction.text

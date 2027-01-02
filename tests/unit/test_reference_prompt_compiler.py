@@ -20,7 +20,12 @@ from hypothesis import strategies as st
 from PIL import Image
 
 from image_correction.contracts import ImageSize
-from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
+from image_correction.edit_compiler import (
+    CompiledEditorInstruction,
+    EditorAppendixId,
+    compile_edit_instruction,
+    compile_flux_correction_edit_instruction,
+)
 from image_correction.editor_contracts import (
     CancellationSupport,
     CanvasMode,
@@ -47,8 +52,10 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
     RequirementBinding,
     RequirementDisposition,
+    SoftMaskBinding,
 )
 from image_correction.local_editor import compile_sdxl_clip_instruction, sdxl_native_prompt
+from image_correction.masking import encode_binary_mask
 from image_correction.openai_images_editor import compile_images_edit_instruction
 from image_correction.reference_prompt_compiler import (
     FLUX_REFERENCE_PROMPT_ID,
@@ -59,6 +66,7 @@ from image_correction.reference_prompt_compiler import (
     compile_flux_reference_edit_instruction,
     compile_flux_reference_text,
     compile_gemini_instruction,
+    compile_openai_image_instruction,
     compile_qwen_indexed_instruction,
     compiled_image_indexes,
     compiled_instruction_for_text,
@@ -103,9 +111,15 @@ def _payload(image_id: str, role: ImageRole, data: bytes) -> ImagePayload:
     )
 
 
+def _mask_png(coverage: str, size: tuple[int, int] = (4, 3)) -> bytes:
+    mask = Image.new("L", size, color=0 if coverage == "empty" else 255)
+    if coverage == "partial":
+        # Even a mask with a full-canvas bounding box can protect an interior pixel.
+        mask.putpixel((1, 1), 0)
+    return encode_binary_mask(mask)
+
+
 SOURCE = _payload("source-image", ImageRole.SOURCE, _png(1000))
-GUIDE = _payload("guide-image", ImageRole.REGION_GUIDE, _png(1001))
-MASK = _payload("mask-image", ImageRole.NATIVE_MASK, _png(255, mode="L"))
 # test-only: the reference count these cases scale to (the source no longer has a ceiling).
 REFERENCE_COUNT = 64
 REFERENCE_IMAGES = tuple(
@@ -168,6 +182,7 @@ def build_request(
     change_instruction: str = CHANGE_TEXT,
     text_only_edit: bool = False,
     image_offset: int = 0,
+    coverage: str = "partial",
 ) -> EditRequest:
     """Return a validated request whose references carry ``subjects`` in sent order."""
 
@@ -266,13 +281,30 @@ def build_request(
         references=references,
         selected_mask_transport=transport,
         region_guide=(
-            RegionGuideBinding(image=GUIDE, region_ids=region_ids, edit_ids=edit_ids)
+            RegionGuideBinding(
+                image=_payload("guide-image", ImageRole.REGION_GUIDE, _mask_png(coverage)),
+                region_ids=region_ids,
+                edit_ids=edit_ids,
+            )
             if transport is MaskTransport.VISUAL_HINT
             else None
         ),
         native_mask=(
-            NativeMaskBinding(image=MASK, region_ids=region_ids, edit_ids=edit_ids)
+            NativeMaskBinding(
+                image=_payload("mask-image", ImageRole.NATIVE_MASK, _mask_png(coverage)),
+                region_ids=region_ids,
+                edit_ids=edit_ids,
+            )
             if transport is MaskTransport.NATIVE_MASK
+            else None
+        ),
+        soft_mask=(
+            SoftMaskBinding(
+                image=_payload("soft-mask", ImageRole.SOFT_MASK, _mask_png(coverage)),
+                region_ids=region_ids,
+                edit_ids=edit_ids,
+            )
+            if transport is MaskTransport.SOFT_ALPHA_MASK
             else None
         ),
         preservation_mode=PreservationMode.SEMANTIC,
@@ -288,7 +320,72 @@ def compile_for(editor: str, request: EditRequest) -> CompiledEditorInstruction:
         return compile_flux_reference_edit_instruction(request)
     if editor == "gemini":
         return compile_gemini_instruction(request)
+    if editor == "openai":
+        return compile_openai_image_instruction(request)
     raise AssertionError(editor)
+
+
+@pytest.mark.parametrize(
+    ("editor", "transport", "scope_text"),
+    [
+        ("flux", MaskTransport.NATIVE_MASK, "The native mask marks"),
+        ("qwen_angle", MaskTransport.NATIVE_MASK, "The native mask marks"),
+        ("picture_n", MaskTransport.NATIVE_MASK, "The native mask marks"),
+        ("gemini", MaskTransport.VISUAL_HINT, "its light areas mark"),
+        ("openai", MaskTransport.SOFT_ALPHA_MASK, "The supplied mask marks"),
+    ],
+)
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize("coverage", ["partial", "full", "empty", "absent"])
+def test_editor_prompts_describe_only_partial_mask_coverage(
+    editor: str, transport: MaskTransport, scope_text: str, direct: bool, coverage: str
+) -> None:
+    request = build_request(
+        transport=MaskTransport.NONE if coverage == "absent" else transport, coverage=coverage
+    )
+    if direct:
+        request = request.model_copy(update={"user_sentence": CHANGE_TEXT})
+    compiled = compile_for(editor, request)
+    assert (scope_text in compiled.text) is (coverage == "partial")
+    if coverage != "absent":
+        assert len(compiled.images) == 2
+        if transport is MaskTransport.VISUAL_HINT:
+            caption = compiled.images[1].caption
+            assert caption is not None
+            assert ("areas to change" in caption) is (coverage == "partial")
+            assert named_indexes(compiled) == {1, 2}
+
+
+@pytest.mark.parametrize("editor", ["flux", "qwen_angle", "picture_n"])
+@pytest.mark.parametrize("coverage", ["partial", "full", "empty"])
+def test_direct_mask_picture_keeps_its_role_without_overstating_coverage(
+    editor: str, coverage: str
+) -> None:
+    request = build_request(transport=MaskTransport.VISUAL_HINT, coverage=coverage)
+    compiled = compile_for(editor, request.model_copy(update={"user_sentence": CHANGE_TEXT}))
+    assert ("its white region marks" in compiled.text) is (coverage == "partial")
+    assert named_indexes(compiled) == {1, 2}
+
+
+@pytest.mark.parametrize("coverage", ["partial", "full", "empty", "absent"])
+def test_legacy_prompt_mask_text_uses_the_same_canvas_rule(coverage: str) -> None:
+    transport = MaskTransport.NONE if coverage == "absent" else MaskTransport.NATIVE_MASK
+    request = build_request(transport=transport, coverage=coverage)
+    v06 = compile_edit_instruction(request)
+    compact = compile_flux_correction_edit_instruction(request)
+    assert (v06.appendix_id is EditorAppendixId.LOCAL_NATIVE_MASK_APPENDIX_V06) is (
+        coverage == "partial"
+    )
+    assert ("Change only inside the supplied native mask" in compact.text) is (
+        coverage == "partial"
+    )
+    guide = build_request(
+        transport=MaskTransport.NONE if coverage == "absent" else MaskTransport.VISUAL_HINT,
+        coverage=coverage,
+    )
+    assert (
+        compile_edit_instruction(guide).appendix_id is EditorAppendixId.GEMINI_GUIDE_APPENDIX_V06
+    ) is (coverage == "partial")
 
 
 def expected_indexes(editor: str, references: int, *, guide: bool = False) -> set[int]:

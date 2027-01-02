@@ -409,6 +409,16 @@ class ObservationVerdict:
     compatible_change: CompatibleChange | None = None
     anchor_observation: AnchorObservation | None = None
 
+    @property
+    def localized_mismatch(self) -> bool:
+        """A violated requirement with an explicitly selected visible source target."""
+
+        return (
+            self.status is RequirementStatus.VIOLATED
+            and self.source_target is not None
+            and self.source_target.selection is not None
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class AuditComparisonReference:
@@ -2283,10 +2293,7 @@ def parse_observations(
                 raise ObservationAuditError("source selection is invalid")
             selection = None if cardinality == "uncertain" else RegionSelection(cardinality)
             concept, box = _reference_region(item, selection)
-            if selection is not None and pair != (
-                RequirementStatus.SATISFIED,
-                ObservationType.VISIBLE,
-            ):
+            if selection is not None and pair[1] is not ObservationType.VISIBLE:
                 raise ObservationAuditError("only a visible source target may be localized")
             witness = ObservedTarget(requirement.id, selection, concept, box)
         compatible = None
@@ -2609,8 +2616,8 @@ def _requirement_payload(
         status = verdict.status
         observation = verdict.observation_type
         evidence = verdict.evidence
-        if status_override and index in status_override:
-            # A second look that finds the requirement met is recorded as satisfied.
+        if status_override and index in status_override and not verdict.localized_mismatch:
+            # A proposed recheck or an accepted placement cannot erase a localized mismatch.
             status = status_override[index]
             observation = ObservationType.VISIBLE
             evidence = f"Re-checked while planning the edit: {evidence}"[:MAX_SHORT_TEXT]
@@ -4742,10 +4749,10 @@ def _routes_to_review(
         proposal = proposals.get(index)
         if proposal is None or proposal.scope == "needs_human":
             return True
-        # ``already_ok`` never overrides a violated negation (see ``assemble_audit_plan``).
-        if (
-            proposal.scope == "already_ok"
-            and ledger.requirements[index].kind is RequirementKind.NEGATIVE
+        # Assembly preserves these violations even when the edit proposal says already_ok.
+        if proposal.scope == "already_ok" and (
+            ledger.requirements[index].kind is RequirementKind.NEGATIVE
+            or verdict.localized_mismatch
         ):
             return True
     return False

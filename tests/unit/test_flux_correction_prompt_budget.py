@@ -43,6 +43,7 @@ from image_correction.references import ReferenceRole
 from tests.unit.test_reference_prompt_compiler import build_request
 
 ROOT = Path(__file__).resolve().parents[2]
+PARTIAL_MASK_REQUEST = build_request(transport=MaskTransport.NATIVE_MASK)
 
 
 def _route(
@@ -178,9 +179,10 @@ def job_f_request() -> SimpleNamespace:
         ],
         references=(),
         region_guide=None,
-        native_mask=None,
+        native_mask=PARTIAL_MASK_REQUEST.native_mask,
+        soft_mask=None,
         selected_mask_transport=MaskTransport.NATIVE_MASK,
-        source=SimpleNamespace(descriptor=SimpleNamespace()),
+        source=PARTIAL_MASK_REQUEST.source,
         prompt_revision="V06",
         rewritten_intent=None,
     )
@@ -595,6 +597,9 @@ def test_reference_check_a_matches_the_final_transport_compiler(
         ),
         selected_mask_transport=mask_transport,
         region_guide=None,
+        native_mask=PARTIAL_MASK_REQUEST.native_mask,
+        soft_mask=None,
+        source=PARTIAL_MASK_REQUEST.source,
         rewritten_intent=None,
     )
     at_a = compile_flux_plan_prompt(
@@ -1089,9 +1094,10 @@ def test_recorded_removal_prompts_express_removal_and_omit_required_results(
         preservation=preservation,
         references=(),
         region_guide=None,
-        native_mask=None,
+        native_mask=PARTIAL_MASK_REQUEST.native_mask,
+        soft_mask=None,
         selected_mask_transport=MaskTransport.NATIVE_MASK,
-        source=SimpleNamespace(descriptor=SimpleNamespace()),
+        source=PARTIAL_MASK_REQUEST.source,
         prompt_revision="V06",
         rewritten_intent=None,
     )

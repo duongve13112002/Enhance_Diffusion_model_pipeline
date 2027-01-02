@@ -27,11 +27,16 @@ from image_correction.editor_projection import preservation_bindings
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 from image_correction.observation_audit import (
+    _BOUND_CONSTRAINT_ANSWERS,
+    _NEGATIVE_ANSWERS,
+    _POSITIVE_ANSWERS,
     BOUND_CONSTRAINT_EDIT_REVISION,
     REFERENCE_AMBIGUOUS_ANSWER,
     REFERENCE_REGION_EDIT_REVISION,
     AttestedViolation,
     AuditComparisonReference,
+    EditProposal,
+    ObservationAuditError,
     apply_attested_violations,
     assemble_audit_plan,
     observation_schema,
@@ -163,6 +168,82 @@ def _observations(
             "answer": answer,
         }
     return replies
+
+
+_VISIBLE_SOURCE_ANSWERS = {
+    "yes - clearly shown": RequirementStatus.SATISFIED,
+    "no - shown but different": RequirementStatus.VIOLATED,
+    REFERENCE_AMBIGUOUS_ANSWER: RequirementStatus.UNVERIFIABLE,
+}
+_SOURCE_ANSWERS = sorted(
+    {
+        *_POSITIVE_ANSWERS,
+        *_NEGATIVE_ANSWERS,
+        *_BOUND_CONSTRAINT_ANSWERS,
+        REFERENCE_AMBIGUOUS_ANSWER,
+    }
+)
+
+
+@pytest.mark.parametrize("answer", _SOURCE_ANSWERS)
+@pytest.mark.parametrize("with_box", [False, True])
+@given(
+    left=st.integers(0, 499),
+    top=st.integers(0, 499),
+    right=st.integers(500, 999),
+    bottom=st.integers(500, 999),
+)
+@pytest.mark.asyncio
+async def test_source_localization_uses_visible_answer_meaning(
+    answer: str, with_box: bool, left: int, top: int, right: int, bottom: int
+) -> None:
+    case = CASES[0]
+    ledger = await _ledger(case, "v16")
+    rows = _observations(ledger, change=case[1])
+    target_index = next(i for i, row in enumerate(ledger.requirements) if row.text == case[2])
+    target_key = f"r{target_index}"
+    schema = observation_schema(ledger, not_applicable_kinds=(), reference_comparison=True)
+    change_index = next(i for i, row in enumerate(ledger.requirements) if row.text == case[1])
+    rows[f"r{change_index}"]["constraint_compatibility"] = "compatible"
+    box = [coordinate / 1000 for coordinate in (left, top, right, bottom)] if with_box else []
+    rows[target_key].update(
+        answer=answer,
+        source_selection="one" if with_box else "uncertain",
+        source_concept="bicycle" if with_box else "",
+        source_selector_box_xyxy_norm=box,
+    )
+    allowed = schema["properties"][target_key]["properties"]["answer"]["enum"]
+    if answer not in allowed or (with_box and answer not in _VISIBLE_SOURCE_ANSWERS):
+        expected = "not allowed for this kind" if answer not in allowed else "visible source target"
+        with pytest.raises(ObservationAuditError, match=expected):
+            parse_observations(ledger, rows, not_applicable_kinds=(), reference_comparison=True)
+        return
+
+    verdicts = parse_observations(ledger, rows, not_applicable_kinds=(), reference_comparison=True)
+    verdict = verdicts[target_index]
+    assert verdict.source_target is not None
+    assert verdict.source_target.box == (tuple(box) if with_box else None)
+    assert verdict.reference_ambiguous is (answer == REFERENCE_AMBIGUOUS_ANSWER)
+    if answer in _VISIBLE_SOURCE_ANSWERS:
+        assert verdict.observation_type is ObservationType.VISIBLE
+        assert verdict.status is _VISIBLE_SOURCE_ANSWERS[answer]
+    if answer == "no - shown but different":
+        policy = _request().policy
+        proposals = (
+            {target_index: EditProposal("already_ok", case[2], None, "The bicycle is fine.")}
+            if with_box
+            else {}
+        )
+        plan = AuditPlan.validate_payload(
+            assemble_audit_plan(
+                ledger=ledger, verdicts=verdicts, proposals=proposals, policy=policy
+            ),
+            context=AuditPlanValidationContext(original_prompt=case[0], policy=policy),
+        )
+        assert plan.requirements[target_index].status is RequirementStatus.VIOLATED
+        assert plan.recommendation is Recommendation.REVIEW
+        result = reconcile_audit_plan(ledger, plan, reference_comparison=True)
+        assert not result.edit_authorized
 
 
 @pytest.mark.asyncio

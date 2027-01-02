@@ -754,10 +754,10 @@ async def test_request_order_config_raw_output_and_client_cleanup(manifest_requi
     # compiled instruction; no plan, request or asset identifier is sent.
     assert blocks[0]["text"] == "IMAGE 1 OF 3: the image to edit."
     assert blocks[2]["text"] == "IMAGE 2 OF 3: reference for the approved emblem."
-    assert blocks[4]["text"] == "IMAGE 3 OF 3: spatial guide for the areas to change."
+    assert blocks[4]["text"] == "IMAGE 3 OF 3: guide image."
     assert blocks[6]["text"] == compiled.text
     assert "Image 2 shows the approved emblem." in compiled.text
-    assert "Image 3 is a spatial guide in image 1's coordinates" in compiled.text
+    assert "Image 3 is a guide image. Do not copy it into the result." in compiled.text
     sent_text = "\n".join(block["text"] for block in blocks if block["type"] == "text")
     for identifier in ("reference-1", "request-1", "plan-1", "region-1", "edit-1"):
         assert identifier not in sent_text

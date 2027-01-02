@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Demo audit, mask prompt and placement diagnostics (R-261, R-267)
+
+Source grounding follows the answer's observation type. Editor wording uses pixel coverage because a partial mask can have a full-canvas bounding box. Pre-review FLUX budgets include the possible native-mask line. Placement reports a skipped attempt separately and retains root-cause priority. Evidence from the two recorded jobs is offline. [Editor contract](prompts/editor/edit-instruction.md), [placement diagnostics](docs/note/R3-addrel-host-binding.md)
+
 ## Reference generation on OpenAI Images (T64 G11, R-261, R-267)
 
 Decisions 1217 and 1223 share the hosted editor fitter and the candidate batch ledger. An evaluation uses a distinct operation and ordered grants for exact originals; a production profile also needs live qualification for the operation. The profile migration keeps layout 2. A revocation observed after the debit commits blocks the send and retains the debit under the existing ledger rule. Provider/model behavior, latency and quality are unmeasured. [Operation, consent and migration](docs/note/T64-G11-reference-generation.md)

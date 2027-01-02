@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 from enum import StrEnum
+from types import SimpleNamespace
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import (
@@ -26,6 +27,7 @@ from image_correction.auto_reference_access import AutomaticReferenceImage
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.editor_source_media import SourceOrientationRecord
 from image_correction.image_transfer import ImageTransferRecord
+from image_correction.masking import MaskValidationError, validate_mask_png
 from image_correction.prompt_contract import (
     PromptContract,
     family_for_backend,
@@ -759,6 +761,32 @@ def request_item_parts(request: EditRequest) -> tuple[EditorItemPart, ...]:
     """The stored items the prompt must state; a text-only request view may lack the field."""
 
     return getattr(request, "item_parts", None) or ()
+
+
+class EditPromptPlanView(SimpleNamespace):
+    """Text-only budget input built before support pixels exist."""
+
+
+def mask_limits_canvas(request: EditRequest) -> bool:
+    """Whether the selected mask establishes a nonempty, partial canvas area."""
+
+    transport = request.selected_mask_transport
+    if isinstance(request, EditPromptPlanView):
+        # The budget must include the mask text that a later native dispatch may send.
+        return transport is MaskTransport.NATIVE_MASK
+    binding = {
+        MaskTransport.NATIVE_MASK: request.native_mask,
+        MaskTransport.SOFT_ALPHA_MASK: request.soft_mask,
+        MaskTransport.VISUAL_HINT: request.region_guide,
+    }.get(transport)
+    if binding is None:
+        return False
+    size = request.source.descriptor.size
+    try:
+        mask = validate_mask_png(binding.image.data, width=size.width, height=size.height)
+    except MaskValidationError:
+        return False
+    return mask.area_pixels < size.width * size.height
 
 
 class EditorItemPart(EditorContractModel):

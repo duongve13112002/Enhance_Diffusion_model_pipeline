@@ -107,7 +107,8 @@ def test_projection_renders_every_binding_in_reference_order() -> None:
     text = compile_flux_reference_instruction(request)
     lines = text.splitlines()
     assert lines[0] == "Edit image 1. It is the canvas; change only what is listed."
-    assert lines[1] == "The native mask marks the only area that may change."
+    # This private HTTP fixture sends a full white mask.
+    assert "The native mask marks the only area that may change." not in lines
     assert lines[-1] == "Return one edited image showing the full scene of image 1."
     # Every required outcome, change and kept item is rendered verbatim.
     for item in request.requirements:

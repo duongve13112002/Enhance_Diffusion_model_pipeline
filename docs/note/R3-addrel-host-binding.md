@@ -15,7 +15,7 @@ Status: root cause measured offline from the recorded run (no paid call, no GPU)
 - `_placement_groups`: host rows leave the add set (they stay keep context, so the host box stays mandatory evidence). A row whose label equals a host's label takes the ledger's own text of its subject entity, only if the planner marked that exact span `plain_noun_phrase` (`language_fields.ledger_plain_noun_entities`); otherwise `placement_target_ambiguous`. The rebinding in `_validate_placement` is unchanged.
 - `assemble_audit_plan`: a host whose relation row has an accepted placement is overridden to `satisfied` (the existing "Re-checked while planning" evidence), so it is not an unsupported violated row.
 - A host the checker did not see (`not_observed`, `occluded`, `not_applicable`) keeps the old refusal: an absent anchor cannot be placed against.
-- `automatic_placement.automatic_reason_for_codes`: prefers a root-cause code over `placement_not_attempted` (a sibling's marker listed first by requirement order).
+- `automatic_placement.automatic_reason_for_codes` prefers a root-cause code over a sibling's `placement_not_attempted` marker. With only that placement marker it reports `automatic_add_not_attempted`. The vn-03 row below preserves the historical recorded reason.
 
 ## Sweep of the pre-proposal refusals (replayed with the real code)
 

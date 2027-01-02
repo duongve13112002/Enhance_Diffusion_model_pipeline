@@ -19,7 +19,12 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from image_correction.automatic_placement import automatic_reason_for_codes
+from image_correction.audit_plan import RegionSelection
+from image_correction.automatic_placement import (
+    AutomaticPlacementError,
+    _raise_refusal,
+    automatic_reason_for_codes,
+)
 from image_correction.contracts import CorrectionPolicy
 from image_correction.language_fields import ledger_plain_noun_entities
 from image_correction.observation_audit import (
@@ -27,7 +32,9 @@ from image_correction.observation_audit import (
     ObservationAuditError,
     ObservationType,
     ObservationVerdict,
+    ObservedTarget,
     PlacementCode,
+    PlacementSession,
     RequirementStatus,
     assemble_audit_plan,
     edit_schema,
@@ -162,7 +169,10 @@ def test_recorded_windowsill_ledgers_reach_a_placement_group(name: str) -> None:
     assert host_rows[0] in group.keep_indices and host_rows[0] in group.visible_keep_indices
 
 
-def test_recorded_windowsill_job_yields_an_edit_plan_after_an_accepted_placement() -> None:
+@pytest.mark.parametrize("localized_mismatch", [False, True])
+def test_accepted_placement_preserves_an_independent_host_mismatch(
+    localized_mismatch: bool,
+) -> None:
     ledger, verdicts, proposals, plan = _replay("obj01_r9")
     (group,) = plan.groups
     prompt = _case("obj01_r9")["prompt"]
@@ -189,6 +199,14 @@ def test_recorded_windowsill_job_yields_an_edit_plan_after_an_accepted_placement
     )
     outcome = finalize_placements(plan, (decision,), _LIMITS, original_prompt=prompt)
     assert outcome.review_reason_codes() == ()
+    host = next(r for r in ledger.requirements if r.change_kind.value == "layout")
+    if localized_mismatch:
+        # Synthetic source grounding distinguishes a host mismatch from an inherited relation.
+        witness = ObservedTarget(host.id, RegionSelection.ONE, "windowsill", (0.2, 0.4, 0.9, 0.5))
+        verdicts = tuple(
+            replace(verdict, source_target=witness) if row.id == host.id else verdict
+            for row, verdict in zip(ledger.requirements, verdicts, strict=True)
+        )
     payload = assemble_audit_plan(
         ledger=ledger,
         verdicts=verdicts,
@@ -196,12 +214,15 @@ def test_recorded_windowsill_job_yields_an_edit_plan_after_an_accepted_placement
         placements=outcome,
         original_prompt=prompt,
     )
+    statuses = {item["id"]: item["status"] for item in payload["requirements"]}
+    if localized_mismatch:
+        assert statuses[host.id] == "violated"
+        assert payload["recommendation"] == "review"
+        return
     assert payload["recommendation"] == "edit"
     # The plan validator (statuses, change kinds, placement regions) accepts the assembled plan.
     # (placement approval is the trusted review step, so the validation context approves scope).
     c2.validate_plan(payload, prompt, c2.approved())
-    statuses = {item["id"]: item["status"] for item in payload["requirements"]}
-    host = next(r for r in ledger.requirements if r.change_kind.value == "layout")
     assert statuses[host.id] == "satisfied"
     (edit,) = payload["edits"]
     assert set(edit["requirement_ids"]) == {r.id for r in ledger.requirements if r.id != host.id}
@@ -261,9 +282,37 @@ def test_recorded_global_location_row_is_refused_by_its_own_cause() -> None:
 @given(st.permutations(["placement_not_attempted", "placement_kind_unsupported", "x_other"]))
 def test_a_root_cause_is_reported_before_its_unplaced_siblings(order: list[str]) -> None:
     assert automatic_reason_for_codes(tuple(order)) == "automatic_add_kind_unsupported"
+
+
+@pytest.mark.parametrize(
+    "codes",
+    [
+        ("placement_not_attempted",),
+        ("observation_dependency_conflict", "placement_not_attempted"),
+        ("placement_not_attempted", "placement_not_attempted"),
+    ],
+)
+def test_placement_not_attempted_has_its_own_reason(codes: tuple[str, ...]) -> None:
+    assert automatic_reason_for_codes(codes) == "automatic_add_not_attempted"
+
+
+def test_an_invalid_reply_still_outranks_a_placement_not_attempted() -> None:
     assert (
-        automatic_reason_for_codes(("placement_not_attempted",)) == "automatic_add_proposal_invalid"
+        automatic_reason_for_codes(
+            (PlacementCode.NOT_ATTEMPTED.value, PlacementCode.RESPONSE_INVALID.value)
+        )
+        == "automatic_add_proposal_invalid"
     )
+
+
+def test_placement_replay_without_a_call_refuses_as_not_attempted() -> None:
+    ledger, _, _, plan = _replay("obj01_r9")
+    session = PlacementSession(
+        ledger=ledger, plan=plan, limits=_LIMITS, original_prompt=_case("obj01_r9")["prompt"]
+    )
+    with pytest.raises(AutomaticPlacementError) as caught:
+        _raise_refusal(session, session.outcome().decisions)
+    assert caught.value.reason_code == "automatic_add_not_attempted"
 
 
 @settings(max_examples=40, deadline=None)

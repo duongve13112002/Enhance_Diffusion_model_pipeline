@@ -17,6 +17,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
     editor_rewrite_lines,
+    mask_limits_canvas,
     request_item_parts,
     request_user_sentence,
     requirement_is_absence,
@@ -92,11 +93,18 @@ def flux_correction_template_for_request(request: EditRequest) -> str:
     """Return the exact template string used when compiling ``request``."""
 
     return flux_correction_template(
-        request.selected_mask_transport,
+        _prompt_mask_transport(request),
         rewritten=request.rewritten_intent is not None,
         has_repairs=bool(_positive_repairs(request)),
         has_constraints=bool(_negative_constraints(request)),
     )
+
+
+def _prompt_mask_transport(request: EditRequest) -> MaskTransport:
+    transport = request.selected_mask_transport
+    if transport is MaskTransport.NATIVE_MASK and not mask_limits_canvas(request):
+        return MaskTransport.NONE
+    return transport
 
 
 def _render(
@@ -236,6 +244,6 @@ def compile_flux_correction_instruction(
         preservation=tuple(
             render_glossary_text(item.text, glossary) for item in request.preservation
         ),
-        mask_transport=request.selected_mask_transport,
+        mask_transport=_prompt_mask_transport(request),
         rewrite_lines=rewrite_lines,
     )

@@ -124,6 +124,7 @@ _RECORD_DOMAIN: Final = b"image-correction/automatic-placement/v1\0"
 
 # Protocol-bound, fine-grained job reason codes (R-190 grammar ``^[a-z][a-z0-9_.:-]{0,127}$``).
 REASON_PROPOSAL_INVALID: Final = "automatic_add_proposal_invalid"
+REASON_NOT_ATTEMPTED: Final = "automatic_add_not_attempted"
 REASON_COUNT_MISMATCH: Final = "automatic_add_count_mismatch"
 REASON_REPLY_BOUNDS: Final = "automatic_add_reply_bounds"
 REASON_COUNT_UNESTABLISHED: Final = "automatic_add_count_unestablished"
@@ -149,6 +150,7 @@ PLACEMENT_ROUTE_BINDING_MISMATCH: Final = "placement_route_binding_mismatch"
 AUTOMATIC_ADD_REASONS: Final = frozenset(
     {
         REASON_PROPOSAL_INVALID,
+        REASON_NOT_ATTEMPTED,
         REASON_COUNT_MISMATCH,
         REASON_REPLY_BOUNDS,
         REASON_COUNT_UNESTABLISHED,
@@ -181,8 +183,7 @@ _PLACEMENT_CODE_REASONS: Final[dict[str, str]] = {
     PlacementCode.RELATION_UNSATISFIED.value: REASON_OUT_OF_HOST_OR_REGION,
     PlacementCode.BOXES_OVERLAP.value: REASON_BOXES_OVERLAP,
     PlacementCode.DEADLINE_EXCEEDED.value: REASON_DEADLINE_EXCEEDED,
-    # A kind the session never decided: replayed evidence that stops early is not genuine.
-    PlacementCode.NOT_ATTEMPTED.value: REASON_PROPOSAL_INVALID,
+    PlacementCode.NOT_ATTEMPTED.value: REASON_NOT_ATTEMPTED,
 }
 
 IntBox = tuple[int, int, int, int]
@@ -700,7 +701,7 @@ def _raise_refusal(session: PlacementSession, decisions: tuple[PlacementDecision
             raise AutomaticPlacementError(REASON_ORDINAL_COUNT_MISMATCH)
         raise AutomaticPlacementError(reason_for_placement_code(code.value), decision.detail)
     if any(item.code is not None for item in decisions):
-        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
+        raise AutomaticPlacementError(REASON_NOT_ATTEMPTED)
 
 
 def protected_mask_pngs(

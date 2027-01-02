@@ -51,6 +51,7 @@ from image_correction.editor_contracts import (
     RegionSupportKind,
     RequirementDisposition,
     editor_rewrite_lines,
+    mask_limits_canvas,
     request_item_parts,
     request_user_sentence,
     requirement_is_absence,
@@ -171,6 +172,7 @@ _GEMINI_RETURN_MANY: Final = "Return one edited version of image 1 showing the f
 _GEMINI_CAPTION_SOURCE: Final = "IMAGE 1 OF {TOTAL}: the image to edit."
 _GEMINI_CAPTION_REFERENCE: Final = "IMAGE {INDEX} OF {TOTAL}: reference for the {NAME}."
 _GEMINI_CAPTION_GUIDE: Final = "IMAGE {INDEX} OF {TOTAL}: spatial guide for the areas to change."
+_GEMINI_CAPTION_GUIDE_ROLE: Final = "IMAGE {INDEX} OF {TOTAL}: guide image."
 
 _SHARED_TEMPLATE: Final = (
     _ROSTER_LINE,
@@ -222,6 +224,7 @@ _DIRECT_MASK_PICTURE: Final = (
     "{TAG} is a mask picture, not content to copy: its white region marks the area of {CANVAS} "
     "to change and its black region marks the area to keep."
 )
+_GUIDE_ROLE_LINE: Final = "{TAG} is a guide image. Do not copy it into the result."
 _DIRECT_KEEP: Final = "Keep everything else in {CANVAS} unchanged."
 _DIRECT_PLAIN_KEEP: Final = "Keep everything else in the image unchanged."
 _DIRECT_TEMPLATE: Final = (
@@ -513,19 +516,25 @@ def compile_gemini_instruction(
         raise ReferencePromptError(
             "prompt_mask_transport_unsupported", "Gemini guide and mask transport disagree"
         )
+    guide_without_local_scope = request.region_guide is not None and not mask_limits_canvas(request)
+    guide_line = _GUIDE_ROLE_LINE if guide_without_local_scope else _GEMINI_GUIDE_LINE
+    guide_caption = (
+        _GEMINI_CAPTION_GUIDE_ROLE if guide_without_local_scope else _GEMINI_CAPTION_GUIDE
+    )
+    guide_template = (guide_line, guide_caption) if guide_without_local_scope else ()
     if request_user_sentence(request) is not None:
         return compiled_instruction_for_text(
             request,
             prompt_id=GEMINI_DIRECT_PROMPT_ID,
             text=_render_direct(
-                request, style="image_n", glossary=glossary, mask_picture_line=_GEMINI_GUIDE_LINE
+                request, style="image_n", glossary=glossary, mask_picture_line=guide_line
             ),
             template_source=_template_source(
                 GEMINI_DIRECT_PROMPT_ID,
                 "image_n",
-                (*_DIRECT_TEMPLATE, *item_template(request)),
+                (*_DIRECT_TEMPLATE, *guide_template, *item_template(request)),
             ),
-            captions=_direct_captions(request, glossary=glossary),
+            captions=_direct_captions(request, guide_caption=guide_caption, glossary=glossary),
         )
     _require_plan_texts_unindexed(request)
     named = _named_references(request, glossary=glossary)
@@ -547,8 +556,10 @@ def compile_gemini_instruction(
             for item in named
         )
         if guide_index is not None:
-            lines.append(_GEMINI_GUIDE_LINE.format(GUIDE=guide_index))
-            captions.append(_GEMINI_CAPTION_GUIDE.format(INDEX=guide_index, TOTAL=total))
+            lines.append(
+                guide_line.format(GUIDE=guide_index, TAG=_tag("image_n", guide_index, start=True))
+            )
+            captions.append(guide_caption.format(INDEX=guide_index, TOTAL=total))
     lines.extend(_item_lines(request, named, "image_n", glossary=glossary))
     lines.extend(_outcome_lines(request, glossary=glossary))
     lines.extend(_change_lines(request, named, "image_n", glossary=glossary))
@@ -588,7 +599,7 @@ def compile_gemini_instruction(
         prompt_id=GEMINI_INDEXED_PROMPT_ID,
         text=text,
         template_source=_template_source(
-            GEMINI_INDEXED_PROMPT_ID, "image_n", _GEMINI_TEMPLATE, request
+            GEMINI_INDEXED_PROMPT_ID, "image_n", (*_GEMINI_TEMPLATE, *guide_template), request
         ),
         captions=tuple(captions),
     )
@@ -627,9 +638,13 @@ def compile_openai_image_instruction(
 
 def _mask_lines(request: EditRequest) -> list[str]:
     transport = request.selected_mask_transport
+    if transport not in {MaskTransport.NATIVE_MASK, MaskTransport.SOFT_ALPHA_MASK}:
+        return []
+    if not mask_limits_canvas(request):
+        return []
     if transport is MaskTransport.NATIVE_MASK:
         return [_MASK_LINE]
-    return [_SOFT_MASK_LINE] if transport is MaskTransport.SOFT_ALPHA_MASK else []
+    return [_SOFT_MASK_LINE]
 
 
 def compiled_instruction_for_text(
@@ -762,7 +777,7 @@ def _render_direct(
     *,
     style: str,
     glossary: CompiledGlossary | None = None,
-    mask_picture_line: str = _DIRECT_MASK_PICTURE,
+    mask_picture_line: str | None = None,
 ) -> str:
     """Render the direct form: the user's sentence, then the lines this module owns.
 
@@ -788,6 +803,10 @@ def _render_direct(
         lines.append(_DIRECT_CANVAS.format(CANVAS=_tag(style, 1, start=True)))
         lines.extend(_roster_lines(named, style))
     if guide_index is not None:
+        if mask_picture_line is None:
+            mask_picture_line = (
+                _DIRECT_MASK_PICTURE if mask_limits_canvas(request) else _GUIDE_ROLE_LINE
+            )
         lines.append(
             mask_picture_line.format(
                 GUIDE=guide_index, TAG=_tag(style, guide_index, start=True), CANVAS=canvas
@@ -808,11 +827,15 @@ def _render_direct(
 
 
 def _direct_template(request: EditRequest) -> tuple[str, ...]:
-    return _DIRECT_TEMPLATE if request.region_guide is None else _DIRECT_MASK_PICTURE_TEMPLATE
+    if request.region_guide is None:
+        return _DIRECT_TEMPLATE
+    if mask_limits_canvas(request):
+        return _DIRECT_MASK_PICTURE_TEMPLATE
+    return (*_DIRECT_TEMPLATE, _GUIDE_ROLE_LINE)
 
 
 def _direct_captions(
-    request: EditRequest, *, glossary: CompiledGlossary | None = None
+    request: EditRequest, *, guide_caption: str, glossary: CompiledGlossary | None = None
 ) -> tuple[str | None, ...]:
     """The caption before each image of a Gemini direct call; a lone image has none."""
 
@@ -826,7 +849,7 @@ def _direct_captions(
         for item in named
     )
     if request.region_guide is not None:
-        captions.append(_GEMINI_CAPTION_GUIDE.format(INDEX=total, TOTAL=total))
+        captions.append(guide_caption.format(INDEX=total, TOTAL=total))
     return tuple(captions)
 
 

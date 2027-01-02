@@ -9,6 +9,7 @@ from image_correction.audit_plan import AuditPlan
 from image_correction.csv_glossary import CompiledGlossary
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
+    EditPromptPlanView,
     EditRequest,
     MaskTransport,
     RegionSupportKind,
@@ -59,8 +60,9 @@ def compile_flux_plan_prompt(
     counted. A split into passes, an edit round or a dropped edit also sends the checklist, but
     is decided later: a checklist that is too long there is refused by the route's own check.
 
-    Image bytes and mask pixels are unavailable before review and do not enter any text
-    compiler. Reference transfer scope and subject nouns come from the frozen destination
+    Image bytes and mask pixels are unavailable before review. Count native mask wording
+    here because a later partial mask may need it. Reference transfer scope and subject
+    nouns come from the frozen destination
     projection and the plan, the same inputs support assembly later uses.
     ``reference_tag_style`` is the Qwen route's configured tag style and must be None for
     every other projection. ``rewritten_intent`` counts a bound edit rewrite in the same text
@@ -194,7 +196,7 @@ def compile_flux_plan_prompt(
             )
     view = cast(
         EditRequest,
-        SimpleNamespace(
+        EditPromptPlanView(
             requirements=requirements,
             regions=regions,
             edits=edits,

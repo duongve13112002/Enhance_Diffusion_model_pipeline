@@ -98,7 +98,7 @@ borders, labels or mask shapes into the final image. Generate new content
 in SOURCE's scene rather than reproducing the guide.
 ```
 
-This is a soft instruction, not certified native masking. Test enabled/disabled guide modes. A guide must not consume a budget slot by silently displacing mandatory reference evidence. The mask still supports diagnostics when not sent to Gemini.
+This soft instruction is emitted for a guide with partial coverage. A guide must not consume a budget slot by silently displacing mandatory reference evidence. The mask still supports diagnostics when not sent to Gemini.
 
 ## LOCAL_NATIVE_MASK_APPENDIX_V06
 
@@ -110,4 +110,4 @@ Regenerate the requested content in source context and preserve protected
 content as required.
 ```
 
-Add only when the actual field, convention and execution path have been checked. This text cannot create native mask functionality. `mask_mode=none` must not be described as hard-masked editing. See [editor design](../../docs/editors.md).
+Add only when the actual field, convention and execution path have been checked and the mask selects a nonempty proper part of the canvas. Checklist and direct projections also use partial coverage to decide whether to describe mask scope. Sent guide pictures keep their image role. [Editor design](../../docs/editors.md#editor-text-1064)
