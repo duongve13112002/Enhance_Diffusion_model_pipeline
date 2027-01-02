@@ -7,6 +7,7 @@
 # grant reference_verifier with `receipts: [{runtime: reference}]`, or with
 # `[{runtime: candidate}, {runtime: reference}]` when second_look.mode is on. The synthetic
 # limits below hold that second look: the candidate plus total_reference_limit pictures.
+# The pixel limits apply to original pictures before the existing vision transfer fit.
 # reference-block-begin
 # verification:
 #   attesting_providers: [local, openai]
@@ -22,12 +23,12 @@
 #       provider_id: openai
 #       max_calls_per_job: 6
 #       max_image_bytes: 4000000
-#       max_image_pixels: 1048576
+#       max_image_pixels: 16777216
 #       second_look:
 #         mode: "on"
 #         max_calls_per_job: 4
 #         max_image_bytes: 4000000
-#         max_image_pixels: 1048576
+#         max_image_pixels: 16777216
 # openai_vlm:
 #   max_request_bytes: 27000000
 #   capability:

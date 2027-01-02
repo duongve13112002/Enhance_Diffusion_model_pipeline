@@ -29,6 +29,8 @@ Integration with slices B and D: each lane has one release rule. On OpenAI the r
 
 Decision 1239 resolves the OpenAI example's small byte budget. Offline tests cover a noisy 1024×1024 PNG sent byte-for-byte and a 1280×1280 PNG refused before send and debit. [OpenAI profile limits](configs/README.md#vlm-image-transfer-keys-r3-vlm-image-transfer-run-439)
 
+Decision 1242 sets both opt-in OpenAI reference checks to 16,777,216 decoded pixels per original image, a local budget assumption. The existing vision fit still bounds wire geometry. [OpenAI profile limits](configs/README.md#vlm-image-transfer-keys-r3-vlm-image-transfer-run-439)
+
 Residuals:
 
 - PM decision pending user review: cloud mark `attest` is refused until the owner decides a qualification rule.

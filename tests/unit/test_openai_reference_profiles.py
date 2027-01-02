@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -10,18 +11,41 @@ from typing import Any, get_args
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from PIL import Image
 from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings, load_profile_yaml
+from image_correction.contracts import ImageSize
+from image_correction.editor_contracts import (
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+)
 from image_correction.generation_pipeline_runtime import reference_verifier_from_settings
+from image_correction.generation_reference_second_look import SecondLookReference, SecondLookRow
 from image_correction.openai_reference_verifier import openai_reference_verifier_from_settings
 from image_correction.openai_vlm_settings import ROLE_CONTRACTS, JobGrant, Role, RuntimeSlot
 from image_correction.vast_flow_profile import merge_overlay
 from image_correction.vlm_providers import ProviderSetupError
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
-from tests.unit.test_openai_audit_enhancement import profile
-from tests.unit.test_openai_reference_verifier import reference_profile, refuse_local, resolve
+from tests.unit.auto_reference_doubles import Ref
+from tests.unit.test_generation_retrieval import _keyword_set
+from tests.unit.test_openai_audit_enhancement import profile, response
+from tests.unit.test_openai_reference_verifier import (
+    digest_bytes,
+    encoded,
+    pictures,
+    readings,
+    reference_profile,
+    refuse_local,
+    resolve,
+    rig,
+    verdicts,
+)
+from tests.unit.test_openai_vlm import mock_sdk
+from tests.unit.test_reference_refill import PAIR, scenario
 
 pytestmark = pytest.mark.usefixtures("no_network")
 ROOT = Path(__file__).resolve().parents[2]
@@ -265,13 +289,17 @@ def test_no_committed_profile_lists_openai_or_binds_a_verifier_role_to_it() -> N
     assert {ROOT / "configs/dev.yaml", VISION_OVERLAY} <= seen
 
 
-def test_the_commented_example_block_is_a_loadable_profile() -> None:
+def _example_reference_profile() -> dict[str, Any]:
     text = VISION_OVERLAY.read_text(encoding="utf-8")
     block = text.split("# reference-block-begin\n")[1].split("# reference-block-end\n")[0]
     overlay = "".join(line.removeprefix("# ") for line in block.splitlines(keepends=True))
     raw = profile()
     merge_overlay(raw, load_profile_yaml(overlay))
-    settings = RuntimeSettings.model_validate(raw)
+    return raw
+
+
+def test_the_commented_example_block_is_a_loadable_profile() -> None:
+    settings = RuntimeSettings.model_validate(_example_reference_profile())
     assert settings.generation_pipeline is not None
     check = settings.generation_pipeline.retrieval.reference_verification
     assert (check.mode, check.provider_id, check.second_look.mode) == ("on", "openai", "on")
@@ -279,8 +307,103 @@ def test_the_commented_example_block_is_a_loadable_profile() -> None:
     assert block is not None and block.capability.vision is not None
     assert check.max_image_bytes == block.capability.vision.max_image_bytes == 4_000_000
     assert check.second_look.max_image_bytes == check.max_image_bytes
+    assert check.max_image_pixels == check.second_look.max_image_pixels == 16_777_216
     assert block.capability.vision.max_total_bytes == 20_000_000
     assert block.max_request_bytes == 27_000_000
+
+
+@pytest.mark.parametrize("second_look", [False, True], ids=["reference-check", "second-look"])
+@pytest.mark.parametrize("limit", [None, 0, "97"], ids=["missing", "zero", "string"])
+def test_missing_or_invalid_example_pixel_limits_are_refused(
+    second_look: bool, limit: int | str | None
+) -> None:
+    raw = _example_reference_profile()
+    stage = _check(raw)["second_look"] if second_look else _check(raw)
+    if limit is None:
+        del stage["max_image_pixels"]
+    else:
+        stage["max_image_pixels"] = limit
+    match = "must declare every setting" if limit is None else "max_image_pixels"
+    with pytest.raises(ValidationError, match=match):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(("limit", "admitted"), [(97, True), (95, False)])
+def test_reference_check_applies_overridden_pixel_limit_before_send_and_debit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int, admitted: bool
+) -> None:
+    raw = _example_reference_profile()
+    _check(raw)["max_image_pixels"] = limit
+    target = rig(tmp_path, monkeypatch, raw)
+    cat, hat = (item.requirement_id for item in _keyword_set(PAIR).keywords)
+    case = scenario({cat: [Ref("cat-1", width=12, height=8)], hat: [Ref("hat-1")]})
+    replies = [response(verdicts(R1="keep", R2="keep"), chat=False)] if admitted else []
+    bodies = mock_sdk(monkeypatch, replies)
+
+    result = target.verify(case)
+
+    if admitted:
+        assert result.status == "verified"
+        assert len(bodies) == target.spent() == 1
+        original = case.images[case.bundle.references[0].blob_id]
+        assert pictures(bodies[0], chat=False)[0] == ("REFERENCE:R1", original)
+    else:
+        assert result.status == "unavailable"
+        assert result.failure == "reference_image_unreadable"
+        assert not bodies and target.spent() == 0
+
+
+@pytest.mark.parametrize(
+    ("size", "limit", "wire_size"),
+    [
+        ((12, 8), 97, (12, 8)),
+        ((12, 8), 95, None),
+        ((4032, 3024), 1_048_576, None),
+        ((4032, 3024), None, (1024, 768)),
+    ],
+    ids=["one-under", "one-over", "phone-old-cap", "phone-example-cap"],
+)
+def test_second_look_applies_pixel_limit_before_send_and_fits_admitted_jpeg(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+    limit: int | None,
+    wire_size: tuple[int, int] | None,
+) -> None:
+    raw = _example_reference_profile()
+    if limit is not None:
+        _check(raw)["second_look"]["max_image_pixels"] = limit
+    target = rig(tmp_path, monkeypatch, raw)
+    data = encoded("JPEG", size)
+    image = ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id="reference",
+            role=ImageRole.REFERENCE,
+            sha256=digest_bytes(data),
+            media_type=ImageMediaType.JPEG,
+            size=ImageSize(width=size[0], height=size[1]),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+    row = SecondLookRow("r0", "requirement r0", (SecondLookReference("k0", "subject", image),))
+    replies = [response(readings(Q1="met"), chat=False)] if wire_size is not None else []
+    bodies = mock_sdk(monkeypatch, replies)
+
+    (reading,) = target.look([row])
+
+    if wire_size is None:
+        assert reading.outcome == "unavailable" and reading.failure == "reference_image_invalid"
+        assert not bodies and target.spent() == 0
+    else:
+        assert reading.outcome == "met"
+        assert len(bodies) == target.spent() == 1
+        _, (label, sent_bytes) = pictures(bodies[0], chat=False)
+        assert label == "REFERENCE:REF1"
+        with Image.open(io.BytesIO(sent_bytes)) as sent_image:
+            assert sent_image.size == wire_size
+            assert sent_image.format == ("JPEG" if wire_size == size else "PNG")
+        assert (sent_bytes == data) is (wire_size == size)
 
 
 # --- grants -----------------------------------------------------------------------------------
