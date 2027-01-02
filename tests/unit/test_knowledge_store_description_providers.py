@@ -164,8 +164,9 @@ def _openai_settings(
     # come from the committed vision overlay.
     with pytest.raises(ValidationError, match="requires reviewed image capability"):
         OpenAIVlmSettings.model_validate(raw)
-    vision = yaml.safe_load(VISION_OVERLAY.read_text(encoding="utf-8"))
-    raw["capability"]["vision"] = vision["openai_vlm"]["capability"]["vision"]
+    vision_overlay = yaml.safe_load(VISION_OVERLAY.read_text(encoding="utf-8"))["openai_vlm"]
+    raw["capability"]["vision"] = vision_overlay["capability"]["vision"]
+    raw["max_request_bytes"] = vision_overlay["max_request_bytes"]
     block = OpenAIVlmSettings.model_validate(raw)
     manifest = root / block.window.job_manifest_path
     manifest.parent.mkdir(exist_ok=True)

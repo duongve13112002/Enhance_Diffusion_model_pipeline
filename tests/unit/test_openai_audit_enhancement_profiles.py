@@ -24,6 +24,33 @@ from tests.unit.test_openai_requirement_provider import _runtime
 pytestmark = pytest.mark.usefixtures("no_network")
 
 
+def test_the_vision_example_loads_the_photo_budgets_and_pins_its_manifest() -> None:
+    block = RuntimeSettings.model_validate(profile()).openai_vlm
+    assert block is not None and block.capability.vision is not None
+    vision = block.capability.vision
+    assert vision.mime_types == ("image/png", "image/jpeg")
+    assert vision.max_image_bytes == vision.image_transfer.max_transfer_bytes == 4_000_000
+    assert vision.max_total_bytes == vision.max_images * vision.max_image_bytes == 8_000_000
+    assert block.max_request_bytes == 11_000_000
+    assert {mode for mode, _ in block.registered(ProjectPaths(Path(__file__).parents[2]))} == {
+        "generate",
+        "edit",
+    }
+
+
+def test_the_photo_request_budget_must_cover_base64_and_text() -> None:
+    raw = profile()
+    block = raw["openai_vlm"]
+    vision = block["capability"]["vision"]
+    required = vision["max_text_bytes"] + 4 * ((vision["max_total_bytes"] + 2) // 3)
+    block["max_request_bytes"] = required
+    configured = RuntimeSettings.model_validate(raw).openai_vlm
+    assert configured is not None and configured.max_request_bytes == required
+    block["max_request_bytes"] = required - 1
+    with pytest.raises(ValidationError, match="invalid OpenAI image request budget"):
+        RuntimeSettings.model_validate(raw)
+
+
 @pytest.mark.parametrize("disabled", ["audit", "prompt_enhancement"])
 def test_each_vision_role_can_be_selected_independently(disabled: str) -> None:
     raw = profile()

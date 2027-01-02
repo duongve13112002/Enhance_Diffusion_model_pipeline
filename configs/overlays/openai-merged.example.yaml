@@ -43,14 +43,14 @@ openai_vlm:
     image_token_multiplier: 1.0
     vision:
       detail: high
-      mime_types: [image/png]
+      mime_types: [image/png, image/jpeg]
       max_images: 1
-      max_image_bytes: 24000
-      max_total_bytes: 24000
+      max_image_bytes: 4000000
+      max_total_bytes: 4000000
       patch_edge_pixels: 32
       max_patches: 1024
       max_text_bytes: 64000
-      image_transfer: {max_transfer_bytes: 24000, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
+      image_transfer: {max_transfer_bytes: 4000000, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
   base_url: https://api.openai.com/v1
   tls_ca_bundle_file: null
   max_retry_after_seconds: 30.0
@@ -62,7 +62,8 @@ openai_vlm:
   require_store: true
   timeout_seconds: 30.0
   max_retries: 1
-  max_request_bytes: 120000
+  # Allow for one base64-encoded picture, text and the JSON envelope.
+  max_request_bytes: 5500000
   max_response_bytes: 65536
   max_output_tokens: 16384
   reasoning_effort: low
@@ -84,7 +85,7 @@ openai_vlm:
     max_calls_per_job: 8
     max_window_usd: 121.40
     job_manifest_path: configs/overlays/openai-merged-jobs.example.json
-    job_manifest_sha256: '8ccb7d9372768c2264964951ab06180c025fb9d988f60f36b6fb34accbc678a2'
+    job_manifest_sha256: 'eb4f71fdab96781280de4f7f7878e888b791b400105f0da1b8e43e5c63ef6dbc'
   ledger:
     path: runs/openai-merged-example.sqlite3
     sqlite_driver: pysqlite3

@@ -838,10 +838,12 @@ Required block of every VLM lane that sends pictures: `claude.image_transfer`, `
 
 | Key | Effect | Committed value |
 |---|---|---|
-| `max_transfer_bytes` | largest encoded transfer image. Claude: `4 * ceil(n / 3)` must not exceed the capability snapshot's `max_base64_image_bytes` (10,000,000); vision and OpenAI: at most their `max_image_bytes` | Claude 7,500,000; vision = its `max_image_bytes`; example overlays: OpenAI 24,000, Gemini planner 4,194,304 |
+| `max_transfer_bytes` | largest encoded transfer image. Claude: `4 * ceil(n / 3)` must not exceed the capability snapshot's `max_base64_image_bytes` (10,000,000); vision and OpenAI: at most their `max_image_bytes` | Claude 7,500,000; vision = its `max_image_bytes`; example overlays: OpenAI 4,000,000, Gemini planner 4,194,304 |
 | `max_edge_px` | largest long edge of a transfer image. Claude: at most the snapshot's `max_image_edge` (8000) | Claude 8000; vision 16384 (no effective cap) |
 | `min_edge_px` | smallest long edge a fit may reach; at most `max_edge_px` | 512 (pending PM review) |
 | `max_aspect_error` | relative error of the transfer width/height ratio against the original's, in (0, 1) | 0.01 |
+
+The [OpenAI vision overlay](overlays/openai-vlm-vision.example.yaml) allows two images, 8,000,000 encoded image bytes total and 11,000,000 bytes for the JSON request. The [merged overlay](overlays/openai-merged.example.yaml) allows one image, 4,000,000 image bytes total and 5,500,000 request bytes. The vision overlay's opt-in reference block allows five images and 20,000,000 image bytes in a 27,000,000-byte request. Request limits include base64, text and JSON framing. Both overlays accept PNG and JPEG, with a 1024 px maximum long edge and a 1024-patch budget (32 px patches). The mark lane refuses any fit that changes the displayed dimensions. The values are offline example budgets. See the [vision guide reference](../docs/note/OAIPLAN-1227.md#laptop-image-input-evidence) for the provider review record.
 
 The Gemini diagnostic keeps its own inline request bound (`max_total_image_bytes`, at most 20,000,000 bytes) and sends identical images to every arm, so it is not fitted.
 

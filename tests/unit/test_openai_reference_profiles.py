@@ -51,10 +51,6 @@ ACCEPTED: dict[str, tuple[bool, Callable[[dict[str, Any]], None]]] = {
         False,
         lambda raw: _check(raw).update(template_id="generation_reference_verify_v01"),
     ),
-    "image_bytes_equal_to_the_vision_limit": (
-        False,
-        lambda raw: _check(raw).update(max_image_bytes=24000),
-    ),
     "two_rows_per_second_look": (
         True,
         lambda raw: _check(raw)["second_look"].update(max_rows_per_call=2),
@@ -131,6 +127,8 @@ def test_a_missing_or_too_small_setting_is_refused_at_load(name: str) -> None:
 def test_a_picture_bound_above_the_vision_limits_loads_because_the_transport_scales() -> None:
     raw = reference_profile(look=True)
     vision = raw["openai_vlm"]["capability"]["vision"]
+    # Exercise a picture above both OpenAI wire caps within the separate connection input bounds.
+    vision["max_total_bytes"] = vision["max_image_bytes"]
     above = {
         "max_image_bytes": vision["max_total_bytes"] + 1,
         "max_image_pixels": vision["max_patches"] * vision["patch_edge_pixels"] ** 2 + 1,
@@ -277,6 +275,12 @@ def test_the_commented_example_block_is_a_loadable_profile() -> None:
     assert settings.generation_pipeline is not None
     check = settings.generation_pipeline.retrieval.reference_verification
     assert (check.mode, check.provider_id, check.second_look.mode) == ("on", "openai", "on")
+    block = settings.openai_vlm
+    assert block is not None and block.capability.vision is not None
+    assert check.max_image_bytes == block.capability.vision.max_image_bytes == 4_000_000
+    assert check.second_look.max_image_bytes == check.max_image_bytes
+    assert block.capability.vision.max_total_bytes == 20_000_000
+    assert block.max_request_bytes == 27_000_000
 
 
 # --- grants -----------------------------------------------------------------------------------

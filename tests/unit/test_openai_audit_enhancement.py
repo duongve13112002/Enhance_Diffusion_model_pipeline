@@ -151,9 +151,6 @@ def resolved(
         data = Path(item.path).read_bytes()
         media_type = "image/jpeg" if data.startswith(b"\xff\xd8") else "image/png"
         pictures.append(ProviderImage(item.manifest.label, media_type, data))
-    if any(picture.mime_type == "image/jpeg" for picture in pictures):
-        # The example profile admits PNG originals only, which would refuse a JPEG for its type.
-        raw["openai_vlm"]["capability"]["vision"]["mime_types"] = ["image/png", "image/jpeg"]
     block = OpenAIVlmSettings.model_validate(raw["openai_vlm"])
     original = {"mode": "generate", "original_sha256": digest(ORIGINAL)}
     edit = {"mode": "edit", "original_sha256": prompt_digest(audit)}

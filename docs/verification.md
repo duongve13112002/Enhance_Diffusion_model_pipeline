@@ -126,7 +126,7 @@ A mandatory violation, a mandatory UNVERIFIABLE check, any verifier disagreement
 
 R-062. Claude, Gemini and OpenAI get a rotated photo upright, and a rotated CMYK JPEG as the named sRGB conversion `upright_cmyk_to_srgb_v1`. A cloud audit measures every picture in the request it sends. The picture record must equal that measurement and the original file in both hashes, sizes and byte lengths and in the transform name, or the audit ends with `audit-image-attribution-mismatch`. Transfer contract: [N070](note/N070-claude-provider-implementation.md) (forms, conversion, proof) and [record fields and limits](note/R3-vlm-image-transfer-limits.md).
 
-**JPEG on OpenAI needs a setting.** `openai_vlm.capability.vision.mime_types` lists the picture types a profile admits. Both example overlays ([vision](../configs/overlays/openai-vlm-vision.example.yaml), [merged](../configs/overlays/openai-merged.example.yaml)) admit `image/png` only, so every JPEG, rotated or not, is refused before the call. To check JPEG photos, set `[image/png, image/jpeg]` in your own profile; `image/png` stays required, because a converted or scaled picture is sent as PNG.
+**JPEG on OpenAI is a setting.** `openai_vlm.capability.vision.mime_types` lists the picture types a profile admits. Both example overlays ([vision](../configs/overlays/openai-vlm-vision.example.yaml), [merged](../configs/overlays/openai-merged.example.yaml)) admit `image/png` and `image/jpeg`. A profile that lists `image/png` only refuses every JPEG, rotated or not, before the call; `image/png` stays required, because a converted or scaled picture is sent as PNG.
 
 ## OpenAI edit verification with user references
 

@@ -21,17 +21,17 @@
 #       mode: "on"
 #       provider_id: openai
 #       max_calls_per_job: 6
-#       max_image_bytes: 20000
+#       max_image_bytes: 4000000
 #       max_image_pixels: 1048576
 #       second_look:
 #         mode: "on"
 #         max_calls_per_job: 4
-#         max_image_bytes: 20000
+#         max_image_bytes: 4000000
 #         max_image_pixels: 1048576
 # openai_vlm:
-#   max_request_bytes: 200000
+#   max_request_bytes: 27000000
 #   capability:
-#     vision: {max_images: 5, max_total_bytes: 120000}
+#     vision: {max_images: 5, max_total_bytes: 20000000}
 #   window:
 #     role_limits: {reference_verifier: 12}
 #     max_calls_per_job: 60
@@ -220,26 +220,28 @@ generation_pipeline:
     max_reference_images: 2
     untrusted_ledger: skip
 openai_vlm:
+  # Allow for two base64-encoded pictures, text and the JSON envelope.
+  max_request_bytes: 11000000
   capability:
     vision:
       detail: high
-      mime_types: [image/png]
+      mime_types: [image/png, image/jpeg]
       max_images: 2
-      max_image_bytes: 24000
-      max_total_bytes: 48000
+      max_image_bytes: 4000000
+      max_total_bytes: 8000000
       patch_edge_pixels: 32
       max_patches: 1024
       max_text_bytes: 32000
       # Every picture is scaled down to these bounds (and to max_patches) before it is sent.
       # max_transfer_bytes is at most max_image_bytes. Scaling never goes below min_edge_px: a picture
       # that would need a smaller long edge is refused before the call.
-      image_transfer: {max_transfer_bytes: 24000, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
+      image_transfer: {max_transfer_bytes: 4000000, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
   window:
     # audit: one reading, one proposal and one placement of an added object (placement_planning).
     role_limits: {concept_select: 3, edit_planner: 6, audit: 3, prompt_enhancement: 4}
     max_calls_per_job: 32
     job_manifest_path: configs/overlays/openai-vlm-vision-jobs.example.json
-    job_manifest_sha256: '1ccea358f2bcd4885be801c7f0e5b3c84a2133ee5e2ed9b175e35128d24c55ef'
+    job_manifest_sha256: 'f780b286ccbc4205341aa25f605c7b0b89579fc9dd56c67125d07e958df909ea'
 #
 # Scoped generation COUNT, disabled. Enable in a separate overlay with standalone planning,
 # the approved generation_verifier budget, and a reviewed combined manifest. Use
@@ -271,7 +273,7 @@ openai_vlm:
 #       min_attested_positive_rate: 0.8
 #       confidence: 0.95
 #       max_image_pixels: 1048576
-#       max_image_bytes: 24000
+#       max_image_bytes: 4000000
 # For rich jobs, use this projection value in the separate qualification overlay:
 #     projection: {enabled: true, provider_id: openai, max_calls_per_job: 1}
 # Add a reviewed vlm_role_backends.generation_count binding and window role allowance.

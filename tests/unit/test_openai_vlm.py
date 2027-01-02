@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import copy
 import hashlib
 import json
@@ -1301,15 +1302,19 @@ def test_ordered_images(api: str) -> None:
 
     settings = copy.deepcopy(EXAMPLE["openai_vlm"])
     settings["wire_api"] = api
-    settings["capability"]["vision"] = OTHER["capability.vision"]
+    settings["capability"]["vision"] = OTHER["capability.vision"] | {
+        "mime_types": ["image/png", "image/jpeg"]
+    }
     settings["window"]["role_limits"]["edit_verifier"] = 1
     settings["edit_verifier"] = {"reference_media": "source_candidate_only"}
     block = OpenAIVlmSettings.model_validate(settings)
-    stream = BytesIO()
-    Image.new("RGB", (10, 11), "blue").save(stream, format="PNG")
-    images = tuple(
-        ProviderImage(label, "image/png", stream.getvalue()) for label in ("source", "candidate")
-    )
+    with Image.new("RGB", (10, 11), "blue") as photo, BytesIO() as png, BytesIO() as jpeg:
+        photo.save(png, format="PNG")
+        photo.save(jpeg, format="JPEG")
+        images = (
+            ProviderImage("source", "image/png", png.getvalue()),
+            ProviderImage("candidate", "image/jpeg", jpeg.getvalue()),
+        )
     receipts = tuple(transfer_receipt(i, item) for i, item in enumerate(images))
     admission = CallAdmission(
         role="edit_verifier", mode="edit", original_sha256=ORIGINAL, source_receipts=receipts
@@ -1366,12 +1371,12 @@ def test_ordered_images(api: str) -> None:
             wire_input(request, with_input_budget(input_tokens - 1), admission, scope)
     assert isinstance(parts, list)
     assert [parts[i]["text"] for i in (1, 3)] == ["source", "candidate"]
-    for part in (parts[2], parts[4]):
+    for part, original in zip((parts[2], parts[4]), images, strict=True):
         assert part["type"] == ("input_image" if api == "responses" else "image_url")
         image = part if api == "responses" else part["image_url"]
         assert image["detail"] == "high"
         url = image["image_url" if api == "responses" else "url"]
-        assert url.startswith("data:image/png;base64,")
+        assert url == f"data:{original.mime_type};base64,{base64.b64encode(original.data).decode()}"
     for wrong in (
         images[::-1],
         images[:1],

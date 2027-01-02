@@ -80,9 +80,11 @@ def reference_profile(*, look: bool = False, chat: bool = False, **check: Any) -
         max_output_tokens=2048,
         wire_api="chat_completions" if chat else "responses",
         timeout_seconds=CALL_TIMEOUT,
-        max_request_bytes=200000,
+        max_request_bytes=27_000_000,
     )
-    block["capability"]["vision"].update(max_images=5, max_total_bytes=120000)
+    vision = block["capability"]["vision"]
+    picture_limit = vision["max_image_bytes"]
+    vision.update(max_images=5, max_total_bytes=5 * picture_limit)
     block["window"]["role_limits"][ROLE] = 12
     block["window"]["max_calls_per_job"] = 60
     settings = raw["generation_pipeline"]["retrieval"]["reference_verification"]
@@ -90,13 +92,13 @@ def reference_profile(*, look: bool = False, chat: bool = False, **check: Any) -
         mode="on",
         provider_id="openai",
         max_calls_per_job=6,
-        max_image_bytes=20000,
+        max_image_bytes=picture_limit,
         max_image_pixels=1024 * 1024,
     )
     settings["second_look"].update(
         mode="on" if look else "off",
         max_calls_per_job=4,
-        max_image_bytes=20000,
+        max_image_bytes=picture_limit,
         max_image_pixels=1024 * 1024,
     )
     settings.update(check)
@@ -585,7 +587,9 @@ def test_a_picture_outside_the_reviewed_limits_is_refused_before_any_debit(
     raw = reference_profile(chat=chat)
     if defect == "cannot_be_fitted":
         # The picture is over the byte limit and may not be scaled below its own size.
-        raw["openai_vlm"]["capability"]["vision"]["image_transfer"]["min_edge_px"] = 200
+        vision = raw["openai_vlm"]["capability"]["vision"]
+        vision["max_image_bytes"] = 20_000
+        vision["image_transfer"].update(max_transfer_bytes=20_000, min_edge_px=200)
     target = rig(tmp_path, monkeypatch, raw)
     call = first_call(target)
     if defect == "webp":

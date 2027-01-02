@@ -654,7 +654,12 @@ async def test_a_call_outside_an_admission_is_refused(
 def test_the_example_pins_its_own_manifest() -> None:
     settings = RuntimeSettings.model_validate(example())
     block = settings.openai_vlm
-    assert block is not None and block.merged is not None
+    assert block is not None and block.merged is not None and block.capability.vision is not None
+    vision = block.capability.vision
+    assert vision.mime_types == ("image/png", "image/jpeg")
+    assert vision.max_image_bytes == vision.image_transfer.max_transfer_bytes == 4_000_000
+    assert vision.max_total_bytes == vision.max_images * vision.max_image_bytes == 4_000_000
+    assert block.max_request_bytes == 5_500_000
     grants = block.registered(ProjectPaths(ROOT))
     assert {mode for mode, _ in grants} == {"generate", "edit"}
     assert all(grant.roles == (MERGED_STAGE,) for grant in grants.values())

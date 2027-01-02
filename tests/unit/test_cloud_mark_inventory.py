@@ -15,11 +15,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from random import Random
 from threading import Event
 from typing import Any
 from uuid import UUID
 
 import pytest
+from PIL import Image
 from pydantic import ValidationError
 
 from image_correction import mark_inventory
@@ -42,6 +44,7 @@ from image_correction.config import (
 )
 from image_correction.editor_contracts import ImageRole
 from image_correction.gemini_vlm_ledger import GeminiVlmCallLedger
+from image_correction.image_transfer import encode_png
 from image_correction.mark_inventory import (
     _COMPARE_SYSTEM,
     CODE_CALL_CAP,
@@ -73,6 +76,7 @@ from tests.support import cloud_mark_lanes as lanes
 from tests.support.cloud_mark_lanes import JOB, LANES, ORIGINAL, PARENT, ROLE, Deployed
 from tests.support.counter_handoff import HandoffClock
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.tracked_configs import tracked_configs
 from tests.support.vlm_backend_profiles import bind_used_roles
 from tests.unit.test_mark_inventory import (
     ENFORCE,
@@ -81,6 +85,7 @@ from tests.unit.test_mark_inventory import (
     payload,
     png,
 )
+from tests.unit.test_openai_audit_enhancement import profile as openai_vision_profile
 from tests.unit.test_openai_visual_verifier import credential_double  # noqa: F401
 from tests.unit.test_phase2_text_gate import settings as ocr_settings
 
@@ -94,6 +99,7 @@ TWO = [("logo", OUTSIDE), ("sticker", INSIDE)]
 KEPT = ["unchanged", "unchanged"]
 FAR = 1e12  # test-only deadline far in the future (monotonic seconds)
 SDK_DOUBLE_WAIT_SECONDS = 30.0
+NEAR_IMAGE_LIMIT_BYTES = 10_000
 WIRES = [*LANES, "openai-chat"]
 # The last step of each lane's debit before its SDK handoff.
 DISPATCH = {
@@ -104,8 +110,6 @@ DISPATCH = {
 
 
 def right_half() -> bytes:
-    from PIL import Image
-
     image = Image.new("L", SIZE, 0)
     image.paste(255, (128, 0, 256, 256))
     return encode_binary_mask(image)
@@ -547,6 +551,73 @@ def test_fitted_displayed_frame_is_refused_before_egress(
     assert keys == fitted.calls == [] and fitted.debits() == 0
 
 
+def openai_photo_profile() -> dict[str, Any]:
+    raw = lanes.raw_settings("openai", timeout_seconds=SDK_DOUBLE_WAIT_SECONDS)
+    example = openai_vision_profile()["openai_vlm"]
+    raw["openai_vlm"]["capability"]["vision"] = example["capability"]["vision"]
+    raw["openai_vlm"]["max_request_bytes"] = example["max_request_bytes"]
+    return raw
+
+
+def noisy_png(width: int, height: int, mode: str) -> bytes:
+    pixels = Random(1239).randbytes(width * height * len(mode))
+    with Image.frombytes(mode, (width, height), pixels) as photo:
+        return encode_png(photo)
+
+
+def assert_openai_mark_photo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    raw: dict[str, Any],
+    data: bytes,
+    size: tuple[int, int],
+    *,
+    admitted: bool,
+) -> None:
+    source = payload("source-image", ImageRole.SOURCE, data, size)
+    replies = [inventory_reply(TWO)] if admitted else []
+    deployed = lanes.deploy("openai", tmp_path, monkeypatch, raw, replies, source=data)
+    reading = capability(deployed).inventory(JOB, source, deadline_monotonic=FAR)
+    if admitted:
+        assert (reading.status, reading.reason, reading.calls) == ("complete", "complete", 1)
+        assert len(deployed.calls) == deployed.debits() == 1
+        assert list(lanes.shown(deployed.calls[0])) == [data]
+    else:
+        assert (reading.status, reading.reason, reading.calls) == ("failed", CODE_FRAME, 0)
+        assert deployed.calls == [] and deployed.debits() == 0
+
+
+@pytest.mark.parametrize("edge", [1024, 1280])
+def test_openai_mark_photo_keeps_the_configured_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edge: int
+) -> None:
+    data = noisy_png(edge, edge, "RGB")
+    assert_openai_mark_photo(
+        tmp_path, monkeypatch, openai_photo_profile(), data, (edge, edge), admitted=edge == 1024
+    )
+
+
+@pytest.mark.parametrize(("height", "override"), [(974, False), (976, False), (976, True)])
+def test_openai_mark_photo_byte_limit_controls_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, height: int, override: bool
+) -> None:
+    # Random RGBA gives a near-limit PNG inside both the edge and patch bounds, without padding
+    # that the fallback encoder could strip while preserving the displayed dimensions.
+    raw = openai_photo_profile()
+    vision = raw["openai_vlm"]["capability"]["vision"]
+    limit = vision["max_image_bytes"]
+    data = noisy_png(1024, height, "RGBA")
+    assert len(data) != limit
+    assert abs(len(data) - limit) < NEAR_IMAGE_LIMIT_BYTES
+    assert (len(data) < limit) == (height == 974)
+    if override:
+        vision["max_image_bytes"] = len(data)
+        vision["image_transfer"]["max_transfer_bytes"] = len(data)
+    assert_openai_mark_photo(
+        tmp_path, monkeypatch, raw, data, (1024, height), admitted=override or len(data) < limit
+    )
+
+
 @pytest.mark.parametrize("wire", WIRES)
 def test_possibly_sent_timeout_still_consumes_the_durable_role_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire: str
@@ -814,8 +885,8 @@ def test_each_commented_example_block_selects_its_lane(lane: str) -> None:
 def test_no_committed_profile_enables_or_grants_the_cloud_role(lane: str) -> None:
     import yaml
 
-    root = Path(__file__).resolve().parents[2] / "configs"
-    for path in sorted(root.rglob("*.yaml")):
+    root = Path(__file__).resolve().parents[2]
+    for path in tracked_configs(root):
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(loaded, dict):
             continue

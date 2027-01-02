@@ -27,10 +27,12 @@ Accepted residual: stages granted together share the window's aggregate allowanc
 
 Integration with slices B and D: each lane has one release rule. On OpenAI the roles in `OWNED_HANDOFF_ROLES` (slice B's two edit planning roles included) share one handoff timer and one release. On Claude and Gemini any role whose caller passes a dispatch guard is covered, which closes slice D's unsent `generation_verifier` debit. Both slices had added a provider method `booked_calls` with different results; the judge's row reader is now `booked_judge_calls`.
 
+Decision 1239 resolves the OpenAI example's small byte budget. Offline tests cover a noisy 1024×1024 PNG sent byte-for-byte and a 1280×1280 PNG refused before send and debit. [OpenAI profile limits](configs/README.md#vlm-image-transfer-keys-r3-vlm-image-transfer-run-439)
+
 Residuals:
 
 - PM decision pending user review: cloud mark `attest` is refused until the owner decides a qualification rule.
-- Raise before a live mark run (profile values): the committed OpenAI example overlay (24,000 bytes, PNG only) refuses ordinary photos on the mark lane, and the Gemini example refuses pictures above 1024 px.
+- The owner accepted the Gemini example's 1024 px limit.
 - The timer start of the OpenAI roles shipped before T64 slices B and C is unchanged.
 
 ## Rotated photos in the cloud picture checks and audits (T64 slice E, decisions 1215, 1221, R-261, R-267)
